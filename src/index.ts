@@ -60,15 +60,28 @@ export function sh(command: string): Promise<{ ok: boolean; out: string }> {
  * Asks a person and returns the chosen answer.
  * In a terminal they pick it with the arrow keys or its number. Otherwise a line is read,
  * holding an answer or its number, and the question is asked again until one matches.
+ *
+ * @param field Adds a last row where the person can write another answer, and says what to write.
+ * The result is then a choice or their text, never empty. `dynast check` uses `field` as an example of it.
  */
 export function ask<const T extends string>(
   text: string,
   choices: T[],
-): Promise<T> {
+): Promise<T>;
+export function ask(
+  text: string,
+  choices: string[],
+  field: string,
+): Promise<string>;
+export function ask(
+  text: string,
+  choices: string[],
+  field?: string,
+): Promise<string> {
   return runStep(
     text,
-    () => question(text, choices, "question"),
-    choices,
+    () => question(text, choices, "question", undefined, field),
+    field === undefined ? choices : [...choices, field],
     "person",
   );
 }

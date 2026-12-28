@@ -252,7 +252,7 @@ async function pass() {
 
 What to take from it:
 
-- `ask` offers fixed answers only, so a person writes free text into the file and then chooses "Revise". Nothing is approved while a question is open, because the graph does not offer it.
+- A person writes answers and notes into the file, next to the text they are about, and then chooses "Revise". For a short remark, the third argument of `ask` gives them a field instead. Nothing is approved while a question is open, because the graph does not offer it.
 - The code marks a task as done, after the checks pass. An agent would mark it when it believes so.
 - `plan` and `implement` are graphs of their own. After a stop, `dynast run implement` goes on with the unfinished tasks.
 - The tasks run one after another. Run some of them together only when they touch different files and each has its own worktree.

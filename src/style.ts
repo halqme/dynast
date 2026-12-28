@@ -18,9 +18,11 @@ export function oneLine(text: string, indent = 0): string {
   const line = rest.length > 0 ? `${first} …` : first;
   if (!process.stderr.isTTY) return line;
   const width = Math.max(process.stderr.columns - indent, 20);
-  return Bun.stringWidth(line) > width
-    ? `${Bun.sliceAnsi(line, 0, width - 1)}…`
-    : line;
+  if (Bun.stringWidth(line) <= width) return line;
+  const cut = Bun.sliceAnsi(line, 0, width - 1);
+  // A wide character at the edge is kept whole, which is one column too many.
+  const fits = Bun.stringWidth(cut) < width;
+  return `${fits ? cut : Bun.sliceAnsi(line, 0, width - 2)}…`;
 }
 
 export function formatDuration(ms: number): string {

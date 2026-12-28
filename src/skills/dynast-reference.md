@@ -19,12 +19,12 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 
 ## Parts
 
-| Call                            | Returns                 | Throws                              | Results in `dynast check`                       |
-| ------------------------------- | ----------------------- | ----------------------------------- | ----------------------------------------------- |
-| `step(name, run, cases?)`       | What `run` returns      | What `run` throws                   | Each of `cases`, or `undefined` without them    |
-| `agent(name, request, launch?)` | The answer, as a string | When the agent fails or stops early | `""`                                            |
-| `sh(command)`                   | `{ ok, out }`           | Never for a failing command         | `ok: true` and `ok: false`, with an empty `out` |
-| `ask(question, answers)`        | The chosen answer       | When stdin is closed                | Each answer                                     |
+| Call                             | Returns                                             | Throws                              | Results in `dynast check`                       |
+| -------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------- |
+| `step(name, run, cases?)`        | What `run` returns                                  | What `run` throws                   | Each of `cases`, or `undefined` without them    |
+| `agent(name, request, launch?)`  | The answer, as a string                             | When the agent fails or stops early | `""`                                            |
+| `sh(command)`                    | `{ ok, out }`                                       | Never for a failing command         | `ok: true` and `ok: false`, with an empty `out` |
+| `ask(question, answers, field?)` | The chosen answer, or the text written in the field | When stdin is closed                | Each answer, and `field`                        |
 
 **`step`** is one box in the chart, and steps with the same name share it. The checker clones the examples with `structuredClone`, so they must be plain data. Steps inside a `step` run normally but do not appear in the chart.
 
@@ -32,7 +32,7 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 
 **`sh`** runs `sh -c`, with stdout and stderr together in `out`, without the newlines at the end. The command gets no input, so one that waits for an answer does not work. The command text is the name of the box. A command built from changing values gives a new box each time, so run that one with `Bun.$` inside a named `step`.
 
-**`ask`** takes fixed answers, not free text. In a terminal a person picks one with the arrow keys, and the first is selected at the start. Otherwise Dynast reads a line that holds an answer or its number. Questions from parallel steps come one at a time.
+**`ask`** offers fixed answers. In a terminal a person picks one with the arrow keys, and the first is selected at the start. Otherwise Dynast reads a line that holds an answer or its number. With `field`, such as `ask("Is this right?", ["Approve", "Stop"], "Write what to change")`, a last row takes one line of free text, and `field` tells the person what to write there. The result is then any string that is not empty, so compare it with each fixed answer first and treat the rest as their text. Text that equals an answer counts as that answer. Give no answers, `ask("What should change?", [], "Write it here")`, to only take text. Questions from parallel steps come one at a time.
 
 ### Launchers
 

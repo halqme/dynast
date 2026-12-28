@@ -283,6 +283,28 @@ test("the reference lists every part", () => {
     expect(out).toContain(`export function ${part}`);
 });
 
+test("the chart follows an answer that a person writes", async () => {
+  const { arrows, code } = await check(`
+export default async function propose() {
+  while (true) {
+    const answer = await ask("Good?", ["Approve", "Stop"], "Write what to change");
+    if (answer === "Approve") return;
+    if (answer === "Stop") throw new Error("stopped");
+    await agent("Revise", answer);
+  }
+}`);
+  expect(code).toBe(0);
+  expect(arrows).toEqual(
+    [
+      "propose (default) -[]-> Good?",
+      "Good? -[Approve]-> End",
+      "Good? -[Stop]-> Stops: stopped",
+      "Good? -[Write what to change]-> Revise",
+      "Revise -[]-> Good?",
+    ].sort(),
+  );
+});
+
 test("view draws the same chart as text, and reports the same mistakes", async () => {
   await Bun.write(
     join(dir, "dynast.config.ts"),

@@ -278,6 +278,60 @@ export default async () => "chose " + (await ask("q", ["a", "b", "c"]));`,
   expect(screen).toContain(`chose ${answer}`);
 });
 
+const askWithField = `import { ask } from "dynast";
+export default async () => "got <" + (await ask("q", ["Approve", "Stop"], "Write what to change")) + ">";`;
+
+test.each([
+  ["a choice is still chosen", "\r", "Approve"],
+  ["text with letters and digits that move elsewhere", "3jk 12\r", "jk 12"],
+  ["wide text, corrected", "3直しすて\x7f\x7fて👍\r", "直して👍"],
+  ["an empty field is not an answer", "3\r  \rx\r", "x"],
+  ["text survives a look at the choices", "3ab\x1b[A\x1b[Bc\r", "abc"],
+  ["pasted lines", "3\x1b[200~one\r\ntwo\x1b[201~\r", "one two"],
+  ["text longer than the line", `3${"long ".repeat(30)}end\r`, "long end"],
+])("in a terminal, a field takes text: %s", async (_, keys, answer) => {
+  await put("dynast.config.ts", askWithField);
+  const { screen, code } = await inTerminal(["run", "x"], keys);
+  expect(code).toBe(0);
+  expect(screen).toContain("3) Write what to change");
+  const [, got] = screen.replace(/\r\n/g, "").match(/got <(.*)>/) ?? [];
+  expect(got?.replace(/(long )+/, "long ")).toBe(answer);
+});
+
+test.each([
+  ["2\n", "Stop"],
+  ["approve\n", "Approve"],
+  ["\n  もっと短く \n", "もっと短く"],
+])("without a terminal, a field takes the line %p", async (stdin, answer) => {
+  await put("dynast.config.ts", askWithField);
+  const { out, err } = await dynast(["run", "x"], { stdin });
+  expect(out).toBe(`got <${answer}>\n`);
+  expect(err).toContain("Or type: Write what to change");
+});
+
+test("a question can take only text", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { ask } from "dynast";
+export default async () => "got " + (await ask("q", [], "Write it"));`,
+  );
+  const { screen } = await inTerminal(["run", "x"], "1 thing\r");
+  expect(screen).toContain("got 1 thing");
+});
+
+test.each(["", "a"])(
+  "in a terminal, a long wide answer stays on one line after %p",
+  async (start) => {
+    const { screen } = await inTerminal(
+      ["ask", "q", "yes", start + "長い".repeat(40)],
+      "\r",
+    );
+    const row = screen.split(/[\r\n]+/).find((line) => line.includes("2) "));
+    expect(row).toEndWith("…");
+    expect(Bun.stringWidth(row ?? "")).toBeLessThanOrEqual(80);
+  },
+);
+
 test("in a terminal, Ctrl-C stops a question", async () => {
   const { code, statuses } = await inTerminal(["ask", "q"], "\x03");
   expect(code).toBe(130);

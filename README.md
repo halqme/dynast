@@ -124,7 +124,7 @@ A long request is easier to write in the terminal. Run `dynast run` without one,
 
 </details>
 
-While a graph runs, each step shows its progress and how long it took. When the graph asks you something, pick an answer with the arrow keys or its number, and press Enter.
+While a graph runs, each step shows its progress and how long it took. When the graph asks you something, pick an answer with the arrow keys or its number, and press Enter. Some questions end with a row where you can write your own answer.
 
 Dynast runs in any terminal. In one that supports the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501), such as [Rex](https://www.superlogical.com/rex), it also reports whether it is working, waiting for you, done, or failed, so you can see from outside the tab when a graph needs an answer. Nothing is reported when stderr is not a terminal.
 
@@ -153,13 +153,13 @@ dynast ask "Push?" && git push
 
 ## Parts
 
-| Part                            | What it does                                                         |
-| ------------------------------- | -------------------------------------------------------------------- |
-| `step(name, run, cases?)`       | Runs a function and returns its result. One box in the chart         |
-| `agent(name, request, launch?)` | Asks an agent and returns its answer. Throws on failure              |
-| `sh(command)`                   | Runs a shell command and returns `{ ok, out }`. Does not throw       |
-| `ask(question, answers)`        | Asks a person and returns the chosen answer                          |
-| `acp(command)`, `cli(command)`  | Make a `launch` for an agent that speaks ACP, or for a plain command |
+| Part                             | What it does                                                                            |
+| -------------------------------- | --------------------------------------------------------------------------------------- |
+| `step(name, run, cases?)`        | Runs a function and returns its result. One box in the chart                            |
+| `agent(name, request, launch?)`  | Asks an agent and returns its answer. Throws on failure                                 |
+| `sh(command)`                    | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
+| `ask(question, answers, field?)` | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
+| `acp(command)`, `cli(command)`   | Make a `launch` for an agent that speaks ACP, or for a plain command                    |
 
 `agent`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
 

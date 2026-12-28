@@ -108,6 +108,7 @@ The reviewer gets the original request, or it could not notice missing work. The
 ### People and cost
 
 - **Ask before anything that is hard to undo:** pushing, publishing, deleting, sending. Put the safe answer where a hurried Enter does no harm, since the first answer is selected at the start.
+- **Let the person say what is wrong.** `ask("Is this right?", ["Approve", "Stop"], "Write what to change")` adds a field for their own words. Handle each fixed answer first, and pass anything else to the next agent.
 - **Do not ask about what a command can answer.** People stop reading questions that always get the same answer.
 - **Every step pays for a fresh context.** Give routine steps a cheaper launcher, such as `acp("env ANTHROPIC_MODEL=haiku claude-agent-acp")`. A skill that starts several agents multiplies the cost, so let a person choose it.
 - **Keep the chart small enough to read at a glance.** Each `sh` is a box labeled with its whole command, so put housekeeping commands together inside one named `step`.

@@ -61,6 +61,8 @@ export function question<const T extends string>(
   text: string,
   choices: readonly T[],
   kind: BlockedOn,
+  signal?: undefined,
+  field?: string,
 ): Promise<T>;
 export function question<const T extends string>(
   text: string,
@@ -73,8 +75,9 @@ export function question<T extends string>(
   choices: readonly T[],
   kind: BlockedOn,
   signal?: AbortSignal,
+  field?: string,
 ): Promise<T | undefined> {
-  const answer = asking.then(() => read(text, choices, kind, signal));
+  const answer = asking.then(() => read(text, choices, kind, signal, field));
   asking = answer.catch(() => {});
   return answer;
 }
@@ -84,6 +87,7 @@ async function read<T extends string>(
   choices: readonly T[],
   kind: BlockedOn,
   signal?: AbortSignal,
+  field?: string,
 ): Promise<T | undefined> {
   if (signal?.aborted) return undefined;
   const cancelled = Promise.withResolvers<undefined>();
@@ -97,8 +101,8 @@ async function read<T extends string>(
     : `▶ ${text}`;
   try {
     const answer = canPick()
-      ? await pick(heading, choices, cancelled.promise)
-      : await type(heading, text, choices, cancelled.promise);
+      ? await pick(heading, choices, cancelled.promise, field)
+      : await readAnswerLine(heading, text, choices, cancelled.promise, field);
     if (answer === undefined) process.stderr.write("(answered elsewhere)\n");
     return answer;
   } finally {
@@ -113,96 +117,154 @@ function canPick(): boolean {
   return Boolean(process.stdin.isTTY && process.stderr.isTTY);
 }
 
-/** Splits terminal input into keys. An escape sequence such as an arrow key is one key. */
-function* keysIn(input: string): Generator<string> {
-  for (let start = 0, end = 1; start < input.length; start = end, end++) {
-    if (input[start] === "\x1b" && "[O".includes(input[start + 1] || " ")) {
-      end = start + 2;
-      while (end < input.length && !/[A-Za-z~]/.test(input[end] ?? "")) end++;
-      end++;
-    }
-    yield input.slice(start, end);
-  }
-}
-
-/** Moves through the answers with arrow keys or j and k, or jumps by number. Enter chooses. */
 async function pick<T extends string>(
   heading: string,
   choices: readonly T[],
   cancelled: Promise<undefined>,
+  field?: string,
 ): Promise<T | undefined> {
+  const { CURSOR_MARKER, Input, renderFakeCursor, StdinBuffer } =
+    await import("@earendil-works/pi-tui");
+  // The component marks its cursor for its own screen. Here the real cursor shows it.
+  const cursorMarks = [CURSOR_MARKER, ...renderFakeCursor("|").split("|")];
+  const input = new Input({
+    prompt: "",
+    placeholder: field,
+    placeholderStyle: (text) => paint("dim", text),
+  });
+  input.focused = true;
+  const rows = choices.length + (field === undefined ? 0 : 1);
   let at = 0;
   let digits = "";
-  const lines = () =>
-    choices
-      .map((choice, i) => {
-        const label = `${i + 1}) ${oneLine(choice, 5)}`;
-        return i === at
-          ? `${paint("cyan", "❯")} ${paint("bold", label)}`
-          : `  ${paint("dim", label)}`;
-      })
-      .map((line) => `\r\x1b[2K${line}\n`)
-      .join("");
+  const isWriting = () => at === choices.length;
+
+  const row = (text: string, i: number) => {
+    const label = `${i + 1}) ${oneLine(text, 5)}`;
+    return i === at
+      ? `${paint("cyan", "❯")} ${paint("bold", label)}`
+      : `  ${paint("dim", label)}`;
+  };
+  const fieldRow = () => {
+    const start = `${paint("cyan", "❯")} ${paint("bold", `${rows})`)} `;
+    const width = process.stderr.columns - Bun.stringWidth(start) - 1;
+    const [line = ""] = input.render(width);
+    const [before = ""] = line.split(CURSOR_MARKER);
+    return {
+      line: cursorMarks.reduce(
+        (rest, mark) => rest.replace(mark, ""),
+        start + line,
+      ),
+      column: Bun.stringWidth(start + before) + 1,
+    };
+  };
   const hint = paint("dim", "↑↓ or a number to move, Enter to choose");
-  process.stderr.write(`\x1b[?25l${heading}\n${lines()}${hint}`);
-  const redraw = () =>
-    process.stderr.write(`\r\x1b[${choices.length}A${lines()}${hint}`);
+  // The cursor rests after the hint, or in the text, where an input method opens its window.
+  let toHint = "";
+  const draw = () => {
+    const lines: string[] = choices.map(row);
+    let toCursor = "\x1b[?25l";
+    if (field !== undefined && isWriting()) {
+      const { line, column } = fieldRow();
+      lines.push(line);
+      toCursor = `\x1b[1A\x1b[${column}G\x1b[?25h`;
+    } else if (field !== undefined) {
+      lines.push(row(input.getValue() || field, choices.length));
+    }
+    toHint = isWriting() ? "\x1b[1B" : "";
+    const list = lines.map((line) => `\r\x1b[2K${line}\n`).join("");
+    process.stderr.write(`${list}\r\x1b[2K${hint}${toCursor}`);
+  };
+  const toTop = () => `${toHint}\r\x1b[${rows}A`;
+  const redraw = () => {
+    process.stderr.write(`\x1b[?25l${toTop()}`);
+    draw();
+  };
 
   const chosen = Promise.withResolvers<T>();
   const press = (key: string) => {
-    if (/^\d$/.test(key)) {
-      digits = Number(digits + key) <= choices.length ? digits + key : key;
+    if (key === "\x03") return process.kill(process.pid, "SIGINT");
+    if (key === "\r" || key === "\n") {
+      const answer = isWriting() ? input.getValue().trim() : choices[at];
+      if (answer) chosen.resolve(answer as T);
+      return;
+    }
+    if (/^\d$/.test(key) && !isWriting()) {
+      digits = Number(digits + key) <= rows ? digits + key : key;
       const n = Number(digits);
-      if (n >= 1 && n <= choices.length) at = n - 1;
+      if (n >= 1 && n <= rows) at = n - 1;
       return redraw();
     }
     digits = "";
-    if (key === "\r" || key === "\n") return chosen.resolve(choices[at] as T);
-    if (key === "\x03") return process.kill(process.pid, "SIGINT");
-    if (key === "\x1b[A" || key === "\x1bOA" || key === "k")
-      at = (at + choices.length - 1) % choices.length;
-    else if (key === "\x1b[B" || key === "\x1bOB" || key === "j")
-      at = (at + 1) % choices.length;
+    if (key === "\x1b[A" || key === "\x1bOA" || (key === "k" && !isWriting()))
+      at = (at + rows - 1) % rows;
+    else if (
+      key === "\x1b[B" ||
+      key === "\x1bOB" ||
+      (key === "j" && !isWriting())
+    )
+      at = (at + 1) % rows;
+    else if (isWriting()) input.handleInput(key);
     else return;
     redraw();
   };
-  const onData = (data: Buffer) => {
-    for (const key of keysIn(data.toString())) press(key);
-  };
+  const keys = new StdinBuffer();
+  keys.on("data", press);
+  keys.on("paste", (text) => {
+    if (!isWriting()) return;
+    // The field holds one line, and a dropped line break would join two words.
+    const line = text.replace(/\s*[\r\n]+\s*/g, " ");
+    input.handleInput(`\x1b[200~${line}\x1b[201~`);
+    redraw();
+  });
+  const decoder = new TextDecoder();
+  const onData = (data: Buffer) =>
+    keys.process(decoder.decode(data, { stream: true }));
 
   const { stdin } = process;
+  const restore = () => {
+    stdin.setRawMode(false);
+    process.stderr.write(`${toHint}\x1b[?2004l\x1b[?25h`);
+  };
+  process.once("exit", restore);
   stdin.setRawMode(true);
   stdin.on("data", onData);
   stdin.resume();
+  process.stderr.write(`\x1b[?2004h${heading}\n`);
+  draw();
   try {
     const answer = await Promise.race([chosen.promise, cancelled]);
     // Leave only the question and the answer on screen.
-    process.stderr.write(`\r\x1b[${choices.length}A\x1b[J`);
-    if (answer !== undefined)
-      process.stderr.write(`${paint("cyan", "❯")} ${oneLine(answer, 2)}\n`);
+    process.stderr.write(`${toTop()}\x1b[J`);
+    toHint = "";
+    if (answer !== undefined) {
+      const shown = isWriting() ? answer : oneLine(answer, 2);
+      process.stderr.write(`${paint("cyan", "❯")} ${shown}\n`);
+    }
     return answer;
   } finally {
     stdin.off("data", onData);
-    stdin.setRawMode(false);
+    keys.destroy();
+    process.off("exit", restore);
+    restore();
     stdin.pause();
-    process.stderr.write("\x1b[?25h");
   }
 }
 
-/** Reads a line, for when stdin is not a terminal. Accepts an answer, its number, or the answer in any case. */
-async function type<T extends string>(
+async function readAnswerLine<T extends string>(
   heading: string,
   text: string,
   choices: readonly T[],
   cancelled: Promise<undefined>,
+  field?: string,
 ): Promise<T | undefined> {
   // Reuse one reader. Closing it after each question loses lines that have already arrived.
   lines ??= createInterface({ input: process.stdin })[Symbol.asyncIterator]();
   const list = choices
     .map((choice, i) => `  ${paint("cyan", `${i + 1})`)} ${choice}\n`)
     .join("");
+  const other = field === undefined ? "" : `  Or type: ${field}\n`;
   while (true) {
-    process.stderr.write(`${heading}\n${list}> `);
+    process.stderr.write(`${heading}\n${list}${other}> `);
     unclaimedLine ??= lines.next();
     const line = await Promise.race([unclaimedLine, cancelled]);
     if (line === undefined) return undefined;
@@ -215,8 +277,11 @@ async function type<T extends string>(
       choices[Number(input) - 1] ??
       choices.find((choice) => choice.toLowerCase() === input.toLowerCase());
     if (found !== undefined) return found;
-    process.stderr.write(
-      `${paint("red", `Type a number from 1 to ${choices.length}, or one of the answers.`)}\n`,
-    );
+    if (field !== undefined && input) return input as T;
+    const problem =
+      field === undefined
+        ? `Type a number from 1 to ${choices.length}, or one of the answers.`
+        : "Type an answer.";
+    process.stderr.write(`${paint("red", problem)}\n`);
   }
 }
