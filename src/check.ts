@@ -1,5 +1,5 @@
 import { drawFlowchart, type Edge, type FlowNode } from "./flowchart.ts";
-import { rehearseWith } from "./step.ts";
+import { rehearseWith, type AnsweredBy } from "./step.ts";
 
 export type Graph = (...args: string[]) => unknown;
 
@@ -9,6 +9,7 @@ type Visit = {
   cases: readonly unknown[];
   choice: number;
   nth: number;
+  answeredBy: AnsweredBy;
 };
 type Source = Visit | "entry";
 type Ending =
@@ -93,7 +94,9 @@ async function explore(graph: Graph, name: string) {
     } else if (ending.kind === "broken") {
       errors.add(ending.error);
     } else if (ending.kind === "endless") {
-      notes.add(`A path may never end: ${describeLoop(trace.visits)}`);
+      const loop = findLoop(trace.visits);
+      if (!loop.some((visit) => visit.answeredBy === "person"))
+        notes.add(`A path may never end: ${describeLoop(loop)}`);
     }
   };
 
@@ -152,7 +155,11 @@ async function rehearse(
   let completed: Source[] = ["entry"];
   let ending: Ending | undefined;
 
-  const perform = (name: string, cases: readonly unknown[]) => {
+  const perform = (
+    name: string,
+    cases: readonly unknown[],
+    answeredBy: AnsweredBy,
+  ) => {
     if (ending) return new Promise<never>(() => {});
     if (visits.length === MAX_STEPS) {
       ending = { kind: "endless" };
@@ -167,7 +174,7 @@ async function rehearse(
       (plan.repeated?.name === name ? plan.repeated.index : 0);
     const choice = wanted < cases.length ? wanted : 0;
     const nth = visits.filter((visit) => visit.name === name).length + 1;
-    const visit = { name, cases, choice, nth, from: sources };
+    const visit = { name, cases, choice, nth, answeredBy, from: sources };
     visits.push(visit);
     const { promise, resolve } = Promise.withResolvers<unknown>();
     pending.push({
@@ -292,19 +299,24 @@ function outline(trace: Trace): string {
   ]);
 }
 
-function describeLoop(visits: Visit[]): string {
-  const words = visits.map(({ name, cases, choice }) => {
-    const answer = describeCase(cases, choice);
-    return answer ? `${name} (${answer})` : name;
-  });
-  const tail = words.slice(-MAX_STEPS / 2);
-  const period = tail.findIndex(
-    (_, p) => p > 0 && tail.every((word, i) => i < p || word === tail[i - p]),
+function findLoop(visits: Visit[]): Visit[] {
+  const tail = visits.slice(-MAX_STEPS / 2);
+  const words = tail.map(describeVisit);
+  const period = words.findIndex(
+    (_, p) => p > 0 && words.every((word, i) => i < p || word === words[i - p]),
   );
-  if (period < 0) return [...new Set(tail)].sort().join("、");
-  const loop = tail.slice(0, period);
-  const rotations = loop.map((_, i) =>
-    [...loop.slice(i), ...loop.slice(0, i)].join(" → "),
+  return period < 0 ? tail : tail.slice(0, period);
+}
+
+function describeLoop(loop: Visit[]): string {
+  const words = loop.map(describeVisit);
+  const rotations = words.map((_, i) =>
+    [...words.slice(i), ...words.slice(0, i)].join(" → "),
   );
   return `${rotations.sort()[0]} → …`;
+}
+
+function describeVisit({ name, cases, choice }: Visit): string {
+  const answer = describeCase(cases, choice);
+  return answer ? `${name} (${answer})` : name;
 }

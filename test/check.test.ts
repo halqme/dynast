@@ -76,7 +76,7 @@ async function pass() {
       "git push -[ok: true / false]-> End",
     ].sort(),
   );
-  expect({ err, code }).toEqual({ err: "", code: 0 });
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
 });
 
 test("parallel steps fork and join", async () => {
@@ -153,14 +153,21 @@ test.each([
   expect(code).toBe(1);
 });
 
-test("a loop that only some answers keep going is a note", async () => {
+test("a loop that a program could keep going is a note", async () => {
+  const { err, code } = await check(
+    `export default async () => { while (!(await sh("test")).ok) await agent("fix it", ""); }`,
+  );
+  expect(code).toBe(0);
+  expect(err).toContain(
+    "note: default (default): A path may never end: fix it → test (ok: false) → …\n",
+  );
+});
+
+test("a loop that a person can leave is not reported", async () => {
   const { err, code } = await check(
     `export default async () => { while (await ask("Good?", ["Yes", "No"]) !== "Yes") await agent("fix it", ""); }`,
   );
-  expect(code).toBe(0);
-  expect(err).toBe(
-    "note: default (default): A path may never end: Good? (No) → fix it → …\n",
-  );
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
 });
 
 test("a step without await is a note", async () => {
@@ -200,7 +207,7 @@ test("the example graph in the skill passes check", async () => {
   const example = skill.match(/```ts\n(import .*? from "dynast";.*?)```/s)?.[1];
   await Bun.write(join(dir, "example.ts"), example!);
   const { err, code } = await check("", ["example.ts"]);
-  expect({ err, code }).toEqual({ err: "", code: 0 });
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
 });
 
 test("the skill lists every part", async () => {

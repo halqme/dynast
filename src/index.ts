@@ -61,7 +61,7 @@ export function ask<const T extends string>(
   text: string,
   choices: T[],
 ): Promise<T> {
-  return runStep(text, () => question(text, choices), choices);
+  return runStep(text, () => question(text, choices), choices, "person");
 }
 
 /**

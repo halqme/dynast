@@ -114,6 +114,7 @@ async function checkFiles(files: string[]): Promise<number> {
     for (const note of notes) console.error(`note: ${note}`);
     for (const error of errors) console.error(`error: ${error}`);
     failed ||= errors.length > 0;
+    if (errors.length === 0) console.error("No mistakes found.");
   }
   return failed ? 1 : 0;
 }
