@@ -2,23 +2,13 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { check, type Graph } from "./check.ts";
+import { commandHelp, overview } from "./help.ts";
 import * as dynast from "./index.ts";
-import parts from "./index.ts" with { type: "text" };
 import { killAllTrees } from "./process.ts";
+import { skillList, skills } from "./skills.ts";
 import { showOutcome } from "./terminal.ts";
-import guide from "./skill.md" with { type: "text" };
 
 const GRAPH_FILE = "dynast.config.ts";
-
-const usage = `Usage:
-  dynast run "request"           Run the default graph
-  dynast run <name> [args...]    Run a named graph
-  dynast agent "request"         Ask an agent once, without a graph
-  dynast ask "question" [answers...]
-                                 Ask a person. Exits 0 for the first answer, 1 for any other
-  dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
-  dynast view [files...]         Do the same as check, but draw the chart as text
-  dynast skill                   Print a guide to writing graphs, as a skill for agents`;
 
 class UserFacingError extends Error {}
 
@@ -123,8 +113,33 @@ async function checkFiles(files: string[], draw: Draw): Promise<number> {
   return failed ? 1 : 0;
 }
 
+async function printSkill([name = "dynast", ...rest]: string[]) {
+  const skill = skills.get(name);
+  if (!skill || rest.length > 0)
+    throw new UserFacingError(
+      `Give the name of one skill\nSkills:\n${skillList}`,
+    );
+  await Bun.write(Bun.stdout, skill.text);
+}
+
+function isHelpFlag(word: string | undefined): boolean {
+  return word === "--help" || word === "-h";
+}
+
 async function main([command, ...words]: string[]): Promise<number> {
   const [first, ...rest] = words;
+  if (command === "help" || isHelpFlag(command)) {
+    const text = first === undefined ? overview : commandHelp.get(first);
+    if (text === undefined || rest.length > 0)
+      throw new UserFacingError(`There is no such command\n\n${overview}`);
+    console.log(text);
+    return 0;
+  }
+  const help = command === undefined ? undefined : commandHelp.get(command);
+  if (help !== undefined && isHelpFlag(first) && rest.length === 0) {
+    console.log(help);
+    return 0;
+  }
   if (command === "run") {
     await run(words);
     return 0;
@@ -146,14 +161,10 @@ async function main([command, ...words]: string[]): Promise<number> {
     );
   }
   if (command === "skill") {
-    console.log(`${guide}\n\`\`\`ts\n${parts}\`\`\``);
+    await printSkill(words);
     return 0;
   }
-  if (command === "help" || command === "--help" || command === "-h") {
-    console.log(usage);
-    return 0;
-  }
-  throw new UserFacingError(usage);
+  throw new UserFacingError(help ?? overview);
 }
 
 function isDeliberate(error: unknown): error is Error {

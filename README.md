@@ -138,7 +138,8 @@ Dynast runs in any terminal. In one that supports the [Program Status Protocol](
 | `dynast check [files...]`            | The same, but print the chart as Mermaid source             |
 | `dynast agent "request"`             | Ask an agent once, without a graph                          |
 | `dynast ask "question" [answers...]` | Ask a person. Exits 0 for the first answer, 1 for any other |
-| `dynast skill`                       | Print a guide to writing graphs, as a skill for agents      |
+| `dynast skill [name]`                | Print a guide for agents                                    |
+| `dynast help [command]`              | Explain one command, or list them all                       |
 
 Because `agent` and `ask` exit with a status, small jobs need no graph at all:
 
@@ -161,11 +162,22 @@ dynast ask "Push?" && git push
 
 ## Let an agent write the graph
 
-`dynast skill` prints a guide to writing graphs, with the source of every part in this version. Give it to an agent, for example as a Claude Code skill, and ask it to turn your workflow into a `dynast.config.ts`:
+An agent can learn Dynast from the command line. Ask it for a graph, and point it at the help:
 
-```sh
-mkdir -p .claude/skills/dynast && dynast skill > .claude/skills/dynast/SKILL.md
+```text
+Turn our release checklist into a dynast.config.ts. Start with `dynast help`.
 ```
+
+The help leads it to `dynast skill`, which prints these guides for the version you have:
+
+| Skill               | What it teaches                                                                 |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `dynast`            | Writing a graph, and the mistakes to avoid                                      |
+| `graph-engineering` | Whether work needs a graph, and how to divide it into steps, gates, and loops   |
+| `dynast-workflows`  | Turning pstack, spec-driven development, or your own process into a graph       |
+| `dynast-reference`  | The exact behavior of the parts, the checker, and the commands, with the source |
+
+Each guide is a complete `SKILL.md`. To have your agent find one by itself, save the output of `dynast skill <name>` where it looks for skills.
 
 ## License
 

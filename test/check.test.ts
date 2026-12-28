@@ -202,19 +202,74 @@ test("a missing file exits 1", async () => {
   expect(err).toContain("none.ts does not exist");
 });
 
-test("the example graph in the skill passes check", async () => {
-  const skill = Bun.spawnSync([...program, "skill"]).stdout.toString();
-  const example = skill.match(/```ts\n(import .*? from "dynast";.*?)```/s)?.[1];
-  await Bun.write(join(dir, "example.ts"), example!);
-  const { err, code } = await check("", ["example.ts"]);
-  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
+function dynast(...args: string[]) {
+  const { stdout, stderr, exitCode } = Bun.spawnSync([...program, ...args], {
+    cwd: dir,
+  });
+  return { out: stdout.toString(), err: stderr.toString(), code: exitCode };
+}
+
+const skillNames = [
+  "dynast",
+  "graph-engineering",
+  "dynast-workflows",
+  "dynast-reference",
+];
+
+test("every example graph in the skills passes check without notes", async () => {
+  let examples = 0;
+  for (const name of skillNames) {
+    for (const [, example] of dynast("skill", name).out.matchAll(
+      /```ts\n(import .*? from "dynast";.*?)```/gs,
+    )) {
+      examples++;
+      await Bun.write(join(dir, "example.ts"), example!);
+      const { err, code } = await check("", ["example.ts"]);
+      expect({ name, err, code }).toEqual({
+        name,
+        err: "No mistakes found.\n",
+        code: 0,
+      });
+    }
+  }
+  expect(examples).toBe(3);
 });
 
-test("the skill lists every part", async () => {
-  const skill = Bun.spawnSync([...program, "skill"]).stdout.toString();
-  for (const part of ["step", "agent", "sh", "ask", "cli", "acp"]) {
-    expect(skill).toContain(`export function ${part}`);
+test("the help leads to every skill", () => {
+  expect(dynast("help").out).toContain("`dynast skill`");
+  const main = dynast("skill").out;
+  const list = dynast("help", "skill").out;
+  for (const name of skillNames) {
+    expect(dynast("skill", name).out).toStartWith(
+      `---\nname: ${name}\ndescription: `,
+    );
+    expect(list).toContain(`  ${name} `);
+    if (name !== "dynast") expect(main).toContain(`\`${name}\``);
   }
+  const unknown = dynast("skill", "nope");
+  expect(unknown.err).toContain("graph-engineering");
+  expect(unknown.code).toBe(1);
+});
+
+test("--help explains a command instead of running it", async () => {
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `export default function graph() { return "the graph ran"; }`,
+  );
+  for (const command of ["run", "check", "view", "agent", "ask", "skill"]) {
+    const { out, code } = dynast(command, "--help");
+    expect(out).toStartWith("dynast ");
+    expect(out).toContain(`dynast ${command} `);
+    expect(out).toBe(dynast("help", command).out);
+    expect(code).toBe(0);
+  }
+  expect(dynast("help", "nope").code).toBe(1);
+});
+
+test("the reference lists every part", () => {
+  const { out } = dynast("skill", "dynast-reference");
+  for (const part of ["step", "agent", "sh", "ask", "cli", "acp"])
+    expect(out).toContain(`export function ${part}`);
 });
 
 test("view draws the same chart as text, and reports the same mistakes", async () => {

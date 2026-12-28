@@ -1,0 +1,82 @@
+import { skillList } from "./skills.ts";
+
+export const overview = `Dynast runs graphs of agents. A graph is a TypeScript function in dynast.config.ts:
+the code decides what happens next, and agents do the work inside each step.
+
+Usage:
+  dynast run "request"           Run the default graph
+  dynast run <name> [args...]    Run a named graph
+  dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
+  dynast view [files...]         Do the same as check, but draw the chart as text
+  dynast agent "request"         Ask an agent once, without a graph
+  dynast ask "question" [answers...]
+                                 Ask a person. Exits 0 for the first answer, 1 for any other
+  dynast skill [name]            Print a guide for agents
+  dynast help <command>          Explain one command
+
+Agents: before you write or change a graph, read the output of \`dynast skill\`.
+Then prove the graph with \`dynast check\`, which starts no agents and costs nothing.`;
+
+const run = `dynast run "request"           Run the default graph
+dynast run <name> [args...]    Run a named graph
+
+Finds dynast.config.ts in this folder or the nearest one above it, and runs there.
+This starts real agents, which cost money and can change files.
+
+  dynast run "Add a --json flag"   The request goes to \`export default\`. Keep it in quotes
+  dynast run review 12             Calls \`export function review\` with "12". Arguments are strings
+
+Without a dynast.config.ts, a request goes to an agent once.
+
+Output: what the graph returns, if it is a string, goes to stdout. Progress and questions go to stderr.
+Exit code: 0 when the graph ends, 1 when it throws.
+Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds
+an answer or its number, and a closed stdin stops the graph.
+Agent: DYNAST_AGENT picks the one that steps use by default, as "acp:<command>" or "<command>".
+Without it, steps use claude-agent-acp.`;
+
+const check = `dynast check [files...]    Print the chart as Mermaid source
+dynast view [files...]     Draw the chart as text
+
+Follows every path of every graph with example results. Steps do not run, so no agent starts,
+but code between steps does. Without files, finds dynast.config.ts as \`dynast run\` does.
+
+Output: the chart goes to stdout, and messages to stderr.
+  error: …   The graph is broken
+  note: …    Worth a look, such as a loop that may never end
+Exit code: 1 when there is an error, 0 otherwise.
+
+A clean result does not prove that every branch was followed. When one is missing from the chart,
+or a message is unclear, see "How the checker works" in \`dynast skill dynast-reference\`.`;
+
+const agent = `dynast agent "request"    Ask an agent once, without a graph
+
+Uses the same agent as steps do. See DYNAST_AGENT in \`dynast help run\`.
+
+Output: the answer goes to stdout, and progress to stderr.
+Exit code: 1 when the agent fails, 0 otherwise.
+
+  until make test; do dynast agent "Fix the failing tests"; done`;
+
+const ask = `dynast ask "question" [answers...]    Ask a person
+
+The answers are Yes and No unless you give others.
+Exit code: 0 for the first answer, 1 for any other, or when stdin is closed.
+
+  dynast ask "Push?" && git push`;
+
+const skill = `dynast skill [name]    Print a guide for agents. Without a name, prints "dynast"
+
+${skillList}
+
+Start with "dynast". It says when to read the others.
+Each one is a complete SKILL.md, so to keep one, send the output to a file of your own.`;
+
+export const commandHelp = new Map([
+  ["run", run],
+  ["check", check],
+  ["view", check],
+  ["agent", agent],
+  ["ask", ask],
+  ["skill", skill],
+]);
