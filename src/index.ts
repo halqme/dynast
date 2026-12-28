@@ -1,8 +1,13 @@
 /// <reference types="bun" preserve="true" />
 import { connect } from "./acp.ts";
 import { streamAndCollect } from "./process.ts";
-import { runStep } from "./step.ts";
-import { question, showStepEnd, showStepStart } from "./terminal.ts";
+import { isRehearsing, runStep, waitForLoad } from "./step.ts";
+import {
+  question,
+  showProgress,
+  showStepEnd,
+  showStepStart,
+} from "./terminal.ts";
 
 /** Starts an agent. Takes a request and returns the answer. Throws on failure. */
 export type Launch = (ask: string) => Promise<string>;
@@ -71,6 +76,42 @@ export function ask<const T extends string>(
     choices,
     "person",
   );
+}
+
+const lastLoaded = new Map<string, unknown>();
+
+/**
+ * Imports a file again, so that a running graph takes up changes made to it:
+ * `const { round } = await fresh(() => import("./round.ts"))`.
+ *
+ * Call it at the top of a loop to update the loop's body. The code around it stays as it was
+ * when the run started, so keep limits and questions to a person there.
+ * If the new version cannot be loaded, says so and returns the last one that could.
+ * Files that it imports are loaded again too, and their variables start over.
+ */
+export function fresh<T>(load: () => Promise<T>): Promise<T> {
+  if (isRehearsing()) return waitForLoad(load());
+  const from = { stack: "" };
+  Error.captureStackTrace(from, fresh);
+  // Files in different directories can load the same relative path. An edit can move the line.
+  const caller = from.stack.split("\n")[1]?.replace(/:\d+:\d+/, "");
+  return loadAgain(load, `${caller} ${load}`);
+}
+
+async function loadAgain<T>(load: () => Promise<T>, key: string): Promise<T> {
+  for (const file of Object.keys(require.cache))
+    if (!file.includes("/node_modules/")) delete require.cache[file];
+  try {
+    const loaded = await load();
+    lastLoaded.set(key, loaded);
+    return loaded;
+  } catch (error) {
+    if (!lastLoaded.has(key)) throw error;
+    showProgress(
+      `Cannot load the new version, so the last one stays in use\n${Bun.inspect(error).trim()}\n`,
+    );
+    return lastLoaded.get(key) as T;
+  }
 }
 
 /**

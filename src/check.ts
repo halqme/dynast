@@ -1,5 +1,5 @@
 import { drawFlowchart, type Edge, type FlowNode } from "./flowchart.ts";
-import { rehearseWith, type AnsweredBy } from "./step.ts";
+import { pendingLoads, rehearseWith, type AnsweredBy } from "./step.ts";
 
 export type Graph = (...args: string[]) => unknown;
 
@@ -201,6 +201,11 @@ async function rehearse(
       if (ending) break;
       const step = pending.shift();
       if (!step) {
+        const loads = pendingLoads();
+        if (loads.length > 0) {
+          await Promise.allSettled(loads);
+          continue;
+        }
         ending = { kind: "waiting" };
         break;
       }
@@ -217,7 +222,10 @@ function failure(error: unknown): Ending {
   if (
     error instanceof TypeError ||
     error instanceof ReferenceError ||
-    error instanceof RangeError
+    error instanceof RangeError ||
+    error instanceof BuildMessage ||
+    error instanceof ResolveMessage ||
+    error instanceof AggregateError
   ) {
     return { kind: "broken", error: Bun.inspect(error).trim() };
   }

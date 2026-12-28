@@ -15,6 +15,26 @@ export function rehearseWith<T>(rehearsal: Rehearsal, run: () => T): T {
   return rehearsals.run(rehearsal, run);
 }
 
+export function isRehearsing(): boolean {
+  return rehearsals.getStore() !== undefined;
+}
+
+const loads = new Set<Promise<unknown>>();
+
+/** Lets a rehearsal tell code that is still loading from a graph that is stuck. */
+export async function waitForLoad<T>(load: Promise<T>): Promise<T> {
+  loads.add(load);
+  try {
+    return await load;
+  } finally {
+    loads.delete(load);
+  }
+}
+
+export function pendingLoads(): readonly Promise<unknown>[] {
+  return [...loads];
+}
+
 export async function runStep<T>(
   name: string,
   run: () => T | Promise<T>,

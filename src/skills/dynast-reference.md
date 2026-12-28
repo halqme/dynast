@@ -1,6 +1,6 @@
 ---
 name: dynast-reference
-description: Exact specification of Dynast for agents - what step, agent, sh, ask, acp, and cli take, return, and throw, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
+description: Exact specification of Dynast for agents - what step, agent, sh, ask, fresh, acp, and cli take, return, and throw, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
 ---
 
 # Dynast reference
@@ -33,6 +33,13 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 **`sh`** runs `sh -c`, with stdout and stderr together in `out`, without the newlines at the end. The command gets no input, so one that waits for an answer does not work. The command text is the name of the box. A command built from changing values gives a new box each time, so run that one with `Bun.$` inside a named `step`.
 
 **`ask`** takes fixed answers, not free text. In a terminal a person picks one with the arrow keys, and the first is selected at the start. Otherwise Dynast reads a line that holds an answer or its number. Questions from parallel steps come one at a time.
+
+**`fresh(load)`** imports a file again and returns its exports: `const { round } = await fresh(() => import("./round.ts"))`. It is not a step and has no box, but the checker follows the steps in the code it loads.
+
+- Each call takes up edits to that file and to the files it imports, except packages in `node_modules`. Their variables start over, so pass in what a loop must remember.
+- The code around the call stays as it was when the run started.
+- When the new version cannot be loaded, `fresh` prints why and returns the last one that could. When the first version cannot be loaded, it throws.
+- An error while the loaded code runs stops the graph as usual. New versions do not go through the checker first.
 
 ### Launchers
 

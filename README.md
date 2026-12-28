@@ -156,9 +156,30 @@ dynast ask "Push?" && git push
 | `agent(name, request, launch?)` | Asks an agent and returns its answer. Throws on failure              |
 | `sh(command)`                   | Runs a shell command and returns `{ ok, out }`. Does not throw       |
 | `ask(question, answers)`        | Asks a person and returns the chosen answer                          |
+| `fresh(load)`                   | Imports a file again, to change a loop while it runs                 |
 | `acp(command)`, `cli(command)`  | Make a `launch` for an agent that speaks ACP, or for a plain command |
 
 `agent`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
+
+## Change a loop while it runs
+
+Put the body of the loop in its own file, and load it with `fresh` at the top of each pass:
+
+```ts
+import { fresh } from "dynast";
+
+export default async function improve() {
+  for (let i = 0; i < 10; i++) {
+    const { round } = await fresh(() => import("./round.ts"));
+    if (await round(i)) return;
+  }
+  throw new Error("Not done after 10 rounds");
+}
+```
+
+Edit `round.ts` during a run, or let an agent do it, and the next pass uses the new version. If the new version cannot be loaded, for example because of a syntax error, Dynast says so and keeps using the last one. An error while the new version runs stops the graph as usual.
+
+The code around `fresh` does not change until the next run. Keep there what an agent must not remove, such as the limit on passes or a question to a person. Variables in `round.ts` start over on each pass, so pass in what the loop must remember.
 
 ## Let an agent write the graph
 

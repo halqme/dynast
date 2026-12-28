@@ -97,6 +97,17 @@ The reviewer gets the original request, or it could not notice missing work. The
 ### Loops and failures
 
 - **Bound every loop that an agent drives,** and throw a message that says what still fails. Two to five attempts is usual, because an agent that failed three times on the same output rarely succeeds on the tenth. A loop that a person can leave needs no bound.
+- **A running loop does not notice edits to its own code.** To change a loop while it runs, move its body to another file and load it with `fresh` at the top of each pass:
+
+  ```ts
+  for (let i = 0; i < 10; i++) {
+    const { round } = await fresh(() => import("./round.ts"));
+    if (await round(i)) return;
+  }
+  ```
+
+  Keep the limit and any question to a person outside that file, where an agent that edits the body cannot remove them.
+
 - **There is no resume.** A graph that stops starts again from its first step. For long work, keep progress in files or commits, and export the later phases as graphs of their own, so that `dynast run implement` can pick up from there.
 - **The chart does not show a `catch` around an agent.** The checker never makes a step throw, so test that path yourself. Often it is better not to catch: stopping is the right end for a graph that cannot continue.
 

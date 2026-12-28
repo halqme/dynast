@@ -120,6 +120,34 @@ export default async () => {
   expect(existsSync(join(dir, "made"))).toBe(false);
 });
 
+const freshLoop = `
+import { fresh } from "dynast";
+export default async () => {
+  for (let i = 0; i < 3; i++) {
+    const { round } = await fresh(() => import("./round.ts"));
+    if (await round()) return;
+  }
+  throw new Error("gave up");
+};`;
+
+test("a loop body loaded with fresh is part of the chart", async () => {
+  await Bun.write(
+    join(dir, "round.ts"),
+    `import { sh } from "dynast"; export const round = async () => (await sh("test")).ok;`,
+  );
+  const { arrows, code } = await check(freshLoop);
+  expect(code).toBe(0);
+  expect(arrows).toContain("test -[ok: false]-> test");
+  expect(arrows).toContain("test -[ok: true]-> End");
+});
+
+test("a loop body that cannot load is a mistake", async () => {
+  await Bun.write(join(dir, "round.ts"), "export const (");
+  const { err, code } = await check(freshLoop);
+  expect(err).toContain("round.ts:1");
+  expect(code).toBe(1);
+});
+
 test.each([
   [
     "crashes down a branch",
@@ -268,7 +296,7 @@ test("--help explains a command instead of running it", async () => {
 
 test("the reference lists every part", () => {
   const { out } = dynast("skill", "dynast-reference");
-  for (const part of ["step", "agent", "sh", "ask", "cli", "acp"])
+  for (const part of ["step", "agent", "sh", "ask", "fresh", "cli", "acp"])
     expect(out).toContain(`export function ${part}`);
 });
 

@@ -356,3 +356,76 @@ export default () => Promise.all([
   const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
   expect(() => process.kill(pid, 0)).toThrow();
 });
+
+const freshLoop = `
+import { fresh, sh } from "dynast";
+export default async function loop() {
+  for (let i = 1; i <= 3; i++) {
+    const { round } = await fresh(() => import("./round.ts"));
+    await round(i);
+  }
+}`;
+
+test("fresh takes up a change to the loop body and to what it imports", async () => {
+  await put("dynast.config.ts", freshLoop);
+  await put("word.ts", `export const word = "old";`);
+  await put(
+    "round.ts",
+    `import { sh } from "dynast";
+import { word } from "./word.ts";
+export const round = (i: number) => sh(\`echo \${i}-\${word}; [ \${i} != 1 ] || echo 'export const word = "new";' > word.ts\`);`,
+  );
+  const { err, code } = await dynast(["run", "x"]);
+  expect(err.match(/^\d-\w+$/gm)).toEqual(["1-old", "2-new", "3-new"]);
+  expect(code).toBe(0);
+});
+
+test("fresh leaves the code around it as it was when the run started", async () => {
+  await put("dynast.config.ts", freshLoop);
+  await put(
+    "round.ts",
+    `import { sh } from "dynast";
+export const round = (i: number) => sh(\`echo round-\${i}; sed -i.bak 's/i <= 3/i <= 9/' dynast.config.ts\`);`,
+  );
+  const { err } = await dynast(["run", "x"]);
+  expect(readFileSync(join(dir, "dynast.config.ts"), "utf8")).toContain(
+    "i <= 9",
+  );
+  expect(err.match(/^round-\d$/gm)).toEqual(["round-1", "round-2", "round-3"]);
+});
+
+test("fresh keeps the last version of each file while the new one cannot load", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { a } from "./a/loop.ts";
+import { b } from "./b/loop.ts";
+export default async () => { for (let i = 0; i < 3; i++) { await a(); await b(); } };`,
+  );
+  for (const name of ["a", "b"]) {
+    await put(
+      `${name}/loop.ts`,
+      `import { fresh } from "dynast";
+export const ${name} = async () => (await fresh(() => import("./round.ts"))).round();`,
+    );
+    await put(
+      `${name}/round.ts`,
+      `import { sh } from "dynast";
+export const round = () => sh("echo from-${name}; [ ${name} = a ] || echo 'export const (' | tee a/round.ts > b/round.ts");`,
+    );
+  }
+  const { err, code } = await dynast(["run", "x"]);
+  expect(err.match(/^from-\w$/gm)?.join(" ")).toBe(
+    "from-a from-b from-a from-b from-a from-b",
+  );
+  expect(err).toContain("the last one stays in use");
+  expect(err).toContain(join(dir, "a/round.ts"));
+  expect(code).toBe(0);
+});
+
+test("fresh fails when the first version cannot load", async () => {
+  await put("dynast.config.ts", freshLoop);
+  await put("round.ts", "export const (");
+  const { err, code } = await dynast(["run", "x"]);
+  expect(err).toContain("round.ts");
+  expect(code).toBe(1);
+});
