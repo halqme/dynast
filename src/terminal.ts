@@ -1,10 +1,13 @@
 import { createInterface } from "node:readline";
+import { type BlockedOn, statusReport } from "./status.ts";
 import { formatDuration, isStyled, oneLine, paint } from "./style.ts";
 
 let lines: AsyncIterator<string> | undefined;
 let unclaimedLine: Promise<IteratorResult<string>> | undefined;
 let asking: Promise<unknown> = Promise.resolve();
 let heldProgress: string[] | undefined;
+let latestStep: string | undefined;
+let hasReportedStatus = false;
 
 export function showProgress(text: string): void {
   if (heldProgress) heldProgress.push(text);
@@ -12,6 +15,10 @@ export function showProgress(text: string): void {
 }
 
 export function showStepStart(name: string): void {
+  latestStep = name;
+  hasReportedStatus = true;
+  // Every step reports again, because an agent in the same terminal may have replaced the status.
+  showProgress(statusReport("working", name));
   if (!isStyled()) return showProgress(`▶ ${name}\n`);
   const title = oneLine(name, 2);
   showProgress(
@@ -34,6 +41,11 @@ export function showToolCall(title: string): void {
   showProgress(`${paint("dim", `  ・${oneLine(title, 4)}`)}\n`);
 }
 
+/** Reports how the run ended, unless it stopped before any step or question. */
+export function showOutcome(state: "done" | "error" | "idle"): void {
+  if (hasReportedStatus) process.stderr.write(statusReport(state));
+}
+
 function setTitle(title: string): string {
   return `\x1b]2;${Bun.stripANSI(title).replace(/\p{Cc}/gu, "")} · dynast\x07`;
 }
@@ -41,18 +53,21 @@ function setTitle(title: string): string {
 export function question<const T extends string>(
   text: string,
   choices: readonly T[],
+  kind: BlockedOn,
 ): Promise<T>;
 export function question<const T extends string>(
   text: string,
   choices: readonly T[],
+  kind: BlockedOn,
   signal: AbortSignal,
 ): Promise<T | undefined>;
 export function question<T extends string>(
   text: string,
   choices: readonly T[],
+  kind: BlockedOn,
   signal?: AbortSignal,
 ): Promise<T | undefined> {
-  const answer = asking.then(() => read(text, choices, signal));
+  const answer = asking.then(() => read(text, choices, kind, signal));
   asking = answer.catch(() => {});
   return answer;
 }
@@ -60,6 +75,7 @@ export function question<T extends string>(
 async function read<T extends string>(
   text: string,
   choices: readonly T[],
+  kind: BlockedOn,
   signal?: AbortSignal,
 ): Promise<T | undefined> {
   if (signal?.aborted) return undefined;
@@ -67,6 +83,8 @@ async function read<T extends string>(
   const cancel = () => cancelled.resolve(undefined);
   signal?.addEventListener("abort", cancel);
   heldProgress = [];
+  hasReportedStatus = true;
+  process.stderr.write(statusReport("blocked", text, kind));
   const heading = isStyled()
     ? `\n${setTitle("Waiting for you")}\x07${paint(["bold", "yellow"], `? ${text}`)}`
     : `▶ ${text}`;
@@ -80,7 +98,7 @@ async function read<T extends string>(
     signal?.removeEventListener("abort", cancel);
     const rest = heldProgress.join("");
     heldProgress = undefined;
-    process.stderr.write(rest);
+    process.stderr.write(statusReport("working", latestStep) + rest);
   }
 }
 

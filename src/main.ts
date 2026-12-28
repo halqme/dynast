@@ -5,6 +5,7 @@ import { check, type Graph } from "./check.ts";
 import * as dynast from "./index.ts";
 import parts from "./index.ts" with { type: "text" };
 import { killAllTrees } from "./process.ts";
+import { showOutcome } from "./terminal.ts";
 import guide from "./skill.md" with { type: "text" };
 
 const GRAPH_FILE = "dynast.config.ts";
@@ -167,13 +168,21 @@ function finish(code: number): never {
   process.exit(code);
 }
 
-process.on("SIGINT", () => finish(130));
-process.on("SIGTERM", () => finish(143));
+function interrupt(code: number): never {
+  showOutcome("idle");
+  finish(code);
+}
+
+process.on("SIGINT", () => interrupt(130));
+process.on("SIGTERM", () => interrupt(143));
 process.on("SIGHUP", () => finish(129));
 
 try {
-  finish(await main(process.argv.slice(2)));
+  const code = await main(process.argv.slice(2));
+  showOutcome("done");
+  finish(code);
 } catch (error) {
   console.error(isDeliberate(error) ? error.message : Bun.inspect(error));
+  showOutcome("error");
   finish(1);
 }

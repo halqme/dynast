@@ -124,6 +124,8 @@ dynast run "Add a --json flag to the list command"
 
 While a graph runs, each step shows its progress and how long it took. When the graph asks you something, pick an answer with the arrow keys or its number, and press Enter.
 
+Dynast runs in any terminal. In one that supports the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501), such as [Rex](https://www.superlogical.com/rex), it also reports whether it is working, waiting for you, done, or failed, so you can see from outside the tab when a graph needs an answer. Nothing is reported when stderr is not a terminal.
+
 `export default` is the graph that `dynast run "request"` uses. Every other exported function is a graph you run by name, with the rest of the words as its arguments: `dynast run review 12`. Without a `dynast.config.ts`, `dynast run "request"` asks an agent once.
 
 ## Commands
