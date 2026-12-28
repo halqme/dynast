@@ -1,20 +1,56 @@
-import { agent, ask, sh, step } from "dynast";
+import { acp, agent, ask, sh, step } from "dynast";
+
+const sonnet = acp("env ANTHROPIC_MODEL=sonnet claude-agent-acp");
+const haiku = acp("env ANTHROPIC_MODEL=haiku claude-agent-acp");
 
 export default async function change(request: string) {
-  await agent("Do the work", request);
-  await agent(
-    "Clean the comments",
-    "/pstack:no-comments the uncommitted changes",
-  );
-  await pass();
-  await polish();
-  await commit();
+  await agent("Do the work", request, sonnet);
+  await review();
 }
 
 export async function review() {
+  if (await isLargeChange())
+    await agent("Clean up the comments", "/pstack:no-comments", sonnet);
   await pass();
-  await polish();
-  await commit();
+  while (true) {
+    const next = await ask("The checks pass. What next?", [
+      "Commit",
+      "Review",
+      "Stop",
+    ]);
+    if (next === "Stop") return;
+    if (next === "Commit") return commit();
+    const findings = await agent(
+      "Review the changes",
+      "Read the uncommitted changes, including new files. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.",
+      sonnet,
+    );
+    if ((await ask("Fix the findings?", ["Fix", "Leave"])) === "Fix") {
+      await agent(
+        "Fix the findings",
+        `Verify these findings and fix the ones that hold.\n${findings}`,
+        sonnet,
+      );
+      await pass();
+    }
+  }
+}
+
+function isLargeChange() {
+  return step(
+    "Is this a large change?",
+    async () => {
+      const edits = await Bun.$`git diff HEAD --numstat -- src test`.text();
+      const created =
+        await Bun.$`git ls-files --others --exclude-standard -z -- src test`.text();
+      let added = 0;
+      for (const line of edits.split("\n")) added += Number.parseInt(line) || 0;
+      for (const path of created.split("\0").filter(Boolean))
+        added += (await Bun.file(path).text()).split("\n").length;
+      return added >= 200;
+    },
+    [true, false],
+  );
 }
 
 async function pass() {
@@ -28,23 +64,8 @@ async function pass() {
     await agent(
       "Fix the checks",
       `The checks fail. Fix the cause.\n${result.out.slice(-20_000)}`,
+      sonnet,
     );
-  }
-}
-
-async function polish() {
-  while (true) {
-    const findings = await agent(
-      "Review the changes",
-      "/pstack:interrogate the uncommitted changes, including new files",
-    );
-    if ((await ask("Fix the findings?", ["Fix", "Move on"])) === "Move on")
-      return;
-    await agent(
-      "Fix the findings",
-      `Verify these findings and fix the ones that hold.\n${findings}`,
-    );
-    await pass();
   }
 }
 
@@ -52,6 +73,7 @@ async function commit() {
   const message = await agent(
     "Write the commit message",
     "Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit. Answer with only the message.",
+    haiku,
   );
   if (
     (await ask("Commit everything with this message?", ["Yes", "No"])) === "No"

@@ -31,6 +31,7 @@ Start the request with the skill's slash command if the agent supports it. This 
 - Bound every loop that an agent drives.
 - Steps in `Promise.all` share the working directory. Give writers separate places.
 - Ask a person before anything that is hard to undo.
+- Mind the cost. Every step pays for a fresh context, and a skill that fans out to several models multiplies it. Give routine steps a cheaper launcher, such as `acp("env ANTHROPIC_MODEL=haiku claude-agent-acp")`, and let a person choose the expensive ones.
 - Keep the chart small enough to read at a glance. Start with the phases that matter and add more after real runs. Put housekeeping commands inside one named `step`, because each `sh` is a box labeled with its whole command.
 
 ## Example
