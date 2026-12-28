@@ -6,13 +6,16 @@ const haiku = acp("env ANTHROPIC_MODEL=haiku claude-agent-acp");
 
 export default async function change(request: string) {
   await agent("Do the work", request, opus);
-  return review();
+  return review(request);
 }
 
-export async function review() {
+export async function review(request?: string) {
   if (await isLargeChange())
     await agent("Clean up the comments", "/pstack:no-comments", sonnet);
   await pass();
+  const goal = request
+    ? `\nAlso report anything this request asked for that the changes do not do.\n${request}`
+    : "";
   while (true) {
     if (!(await hasChanges())) return "There are no uncommitted changes left";
     const next = await ask("The checks pass. What next?", [
@@ -24,7 +27,7 @@ export async function review() {
     if (next === "Commit") return commit();
     const findings = await agent(
       "Review the changes",
-      "Read the uncommitted changes, including new files. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.",
+      `Read the uncommitted changes, including new files. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.${goal}`,
       sonnet,
     );
     if ((await ask("Fix the findings?", ["Fix", "Leave"])) === "Fix") {
