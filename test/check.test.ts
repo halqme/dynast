@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { route } from "../src/check.ts";
+import { agent, ask } from "../src/index.ts";
 
 const bin = process.env.DYNAST_BIN;
 const program = bin
@@ -168,6 +170,15 @@ test("a loop that a person can leave is not reported", async () => {
     `export default async () => { while (await ask("Good?", ["Yes", "No"]) !== "Yes") await agent("fix it", ""); }`,
   );
   expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
+});
+
+test("the route leaves a loop whose first answer goes round again", async () => {
+  const steps = await route(async () => {
+    while ((await ask("Good?", ["Revise", "Approve"])) === "Revise")
+      await agent("revise", "");
+    await agent("work", "");
+  });
+  expect(steps).toEqual(["Good?", "revise", "work"]);
 });
 
 test("a step without await is a note", async () => {

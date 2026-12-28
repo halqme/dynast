@@ -53,9 +53,17 @@ export async function check(graphs: Map<string, Graph>) {
   };
 }
 
-/** The steps a graph takes when every step gives its first case, each named once, in order. */
+/**
+ * The steps a graph takes, each named once, in order. Every step gives its first case, except
+ * that a person asked the same thing again gives the next one, so that the route leaves loops
+ * such as revise-until-approved.
+ */
 export async function route(graph: Graph): Promise<string[]> {
-  const { visits } = await rehearse(graph, { prefix: [] }, WORLDS[0]);
+  const { visits } = await rehearse(
+    graph,
+    { prefix: [], moveOn: true },
+    WORLDS[0],
+  );
   return [...new Set(visits.map((visit) => visit.name))];
 }
 
@@ -132,7 +140,7 @@ async function explore(graph: Graph, name: string) {
   return { edges: edges.values(), errors, notes };
 }
 
-type Plan = { prefix: number[]; repeated?: Choice };
+type Plan = { prefix: number[]; repeated?: Choice; moveOn?: boolean };
 
 function nextPlan(
   prefixes: Map<string, number[]>,
@@ -175,11 +183,12 @@ async function rehearse(
       sources = completed;
       completed = [];
     }
+    const nth = visits.filter((visit) => visit.name === name).length + 1;
+    const usual = plan.moveOn && answeredBy === "person" ? nth - 1 : 0;
     const wanted =
       plan.prefix[visits.length] ??
-      (plan.repeated?.name === name ? plan.repeated.index : 0);
+      (plan.repeated?.name === name ? plan.repeated.index : usual);
     const choice = wanted < cases.length ? wanted : 0;
-    const nth = visits.filter((visit) => visit.name === name).length + 1;
     const visit = { name, cases, choice, nth, answeredBy, from: sources };
     visits.push(visit);
     const { promise, resolve } = Promise.withResolvers<unknown>();

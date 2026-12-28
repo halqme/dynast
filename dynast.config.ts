@@ -8,10 +8,24 @@ const haiku = acp("env ANTHROPIC_MODEL=haiku claude-agent-acp");
 const LEAVE_UNCOMMITTED =
   "\nDo not commit. A person reviews the changes first.";
 
+// Git ignores this folder, so a mockup never reaches the checks or a commit.
+const MOCKUPS = ".dynast/proposal";
+const PROPOSAL = `${MOCKUPS}/README.md`;
+
 export default async function change(request: string) {
+  requireRequest(request);
   const start = await head();
   await agent("Do the work", request + LEAVE_UNCOMMITTED, opus);
   return review(request, start);
+}
+
+/** For a request that is still vague: a person sees and approves the result's shape before the work. */
+export async function propose(request: string) {
+  requireRequest(request);
+  await agreeOnProposal(request);
+  return change(
+    `${request}\n\nA person approved ${PROPOSAL} and the mockups beside it as the shape of the result. Read them first, and build what they show. Where they differ from the request above, they win. The mockups are throwaway, so write the real code to the standard of this repository. Do not edit ${MOCKUPS}.`,
+  );
 }
 
 export async function review(request?: string, start?: string) {
@@ -45,6 +59,68 @@ export async function review(request?: string, start?: string) {
       await pass();
     }
   }
+}
+
+/** `dynast run <graph>` passes no request. */
+function requireRequest(request: string | undefined) {
+  if (!request?.trim()) throw new Error("Give a request after the graph name");
+}
+
+async function agreeOnProposal(request: string) {
+  const rules = `Write only inside ${MOCKUPS}. Do not start the real work. End your answer with how to see each mockup: the exact command to run or file to open.`;
+  // Resume comes first, so that a hurried Enter deletes nothing.
+  const resume =
+    (await hasProposal()) &&
+    (await ask(`${PROPOSAL} is left from an earlier run. Use it?`, [
+      "Resume",
+      "Start over",
+    ])) === "Resume";
+  if (!resume) await draftProposal(request, rules);
+  while (true) {
+    await step("Is there a proposal?", async () => {
+      if (!(await readProposal()))
+        throw new Error(`The agent did not write ${PROPOSAL}`);
+    });
+    // Revise comes first, so that a hurried Enter does not start the work.
+    const answer = await ask(
+      `Is this what you want? Write any changes into ${PROPOSAL}`,
+      ["Revise", "Approve", "Stop"],
+    );
+    if (answer === "Approve") return;
+    if (answer === "Stop") throw new Error("The proposal was not approved");
+    await agent(
+      "Revise the proposal",
+      `A person looked at the proposal in ${MOCKUPS} and wrote notes and answers into ${PROPOSAL}. Work them into the text and the mockups, and remove the notes that are settled. If they chose one mockup, delete the others. Keep what they did not object to.
+${rules}
+The original request:
+${request}`,
+      opus,
+    );
+  }
+}
+
+async function draftProposal(request: string, rules: string) {
+  await step("Clear the last proposal", async () => {
+    await Bun.$`rm -rf ${MOCKUPS}`;
+  });
+  await agent(
+    "Propose the result",
+    `Someone made the request below, and it may be vague. Before any real work, show them what they would get, so that they can correct it.
+Read the code it touches. Then write ${PROPOSAL}, short and in the language of the request: what will be different for the person who uses it, what stays as it is, what you assumed, and what you need them to decide.
+If the request changes anything people see or operate, also make a mockup beside it that they can open or run, with realistic content and the states that matter. It must look and behave like the real thing where that affects the decision, such as a script for a terminal screen or an HTML file for a web page. If the look is open, make two or three that differ in approach, and say which one you recommend.
+${rules}
+${request}`,
+    opus,
+  );
+}
+
+function hasProposal() {
+  return step("Is a proposal left from before?", readProposal, [false, true]);
+}
+
+async function readProposal() {
+  const proposal = Bun.file(PROPOSAL);
+  return (await proposal.exists()) && (await proposal.text()).trim() !== "";
 }
 
 function head() {
