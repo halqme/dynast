@@ -46,6 +46,13 @@ export function showOutcome(state: "done" | "error" | "idle"): void {
   if (hasReportedStatus) process.stderr.write(statusReport(state));
 }
 
+/** Tells the terminal that the program waits for a person to write something. */
+export function showWaiting(text: string): void {
+  hasReportedStatus = true;
+  process.stderr.write(statusReport("blocked", text, "question"));
+  if (isStyled()) process.stderr.write(setTitle("Waiting for you"));
+}
+
 function setTitle(title: string): string {
   return `\x1b]2;${Bun.stripANSI(title).replace(/\p{Cc}/gu, "")} · dynast\x07`;
 }

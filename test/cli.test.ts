@@ -214,7 +214,11 @@ export default async () => {
   expect(err.match(/q1\n {2}1\) a\n {2}2\) b\n> /g)).toHaveLength(1);
 });
 
-async function inTerminal(args: string[], keys?: string) {
+async function inTerminal(
+  args: string[],
+  keys?: string,
+  prompt = "Enter to choose",
+) {
   let screen = "";
   const decoder = new TextDecoder();
   const child = Bun.spawn([...program, ...args], {
@@ -229,7 +233,7 @@ async function inTerminal(args: string[], keys?: string) {
     },
   });
   if (keys !== undefined) {
-    while (!screen.includes("Enter to choose")) await Bun.sleep(10);
+    while (!Bun.stripANSI(screen).includes(prompt)) await Bun.sleep(10);
     child.terminal?.write(keys);
   }
   const code = await child.exited;
@@ -241,6 +245,7 @@ function statusesIn(output: string): string[] {
   return output
     .split("\x1b]7501;")
     .slice(1)
+    .filter((report) => !report.startsWith("?")) // A query for support, not a report
     .map((report) => {
       const [body = ""] = report.split("\x1b\\");
       const { state, app, kind, msg } = Object.fromEntries(
@@ -313,7 +318,53 @@ test("a declined question is done, not failed", async () => {
 });
 
 test("nothing is reported for a command that runs no step", async () => {
-  expect((await inTerminal(["run"])).statuses).toEqual([]);
+  expect((await inTerminal(["run", "a", "b"])).statuses).toEqual([]);
+});
+
+test("in a terminal, run without a request writes one over several lines", async () => {
+  await put("dynast.config.ts", graphs);
+  const { screen, code, statuses } = await inTerminal(
+    ["run"],
+    "line one\nline two\r",
+    "Enter to send",
+  );
+  expect(code).toBe(0);
+  expect(screen).toContain("? Request for fix (default)");
+  expect(screen).toContain("fix:line one\r\nline two");
+  expect(statuses).toEqual(["blocked/question: Write a request", "done"]);
+});
+
+test("in the composer, Tab gives the request to another graph", async () => {
+  await put("dynast.config.ts", graphs);
+  const { screen, code } = await inTerminal(
+    ["run"],
+    "\t12\r",
+    "Tab for another graph",
+  );
+  expect(code).toBe(0);
+  expect(screen).toContain("review:12:normal");
+});
+
+test.each([["run"], ["agent"]])(
+  "without a graph file, %p writes a request for an agent",
+  async (command) => {
+    await put("agent", `#!/bin/sh\nprintf 'answer to %s' "$1"`);
+    const { screen, code } = await inTerminal(
+      [command],
+      "hello\r",
+      "Enter to send",
+    );
+    expect(code).toBe(0);
+    expect(screen).toContain("? Request for an agent");
+    expect(screen).toContain("answer to hello");
+  },
+);
+
+test("Ctrl-C stops the composer", async () => {
+  await put("dynast.config.ts", graphs);
+  const { code, statuses } = await inTerminal(["run"], "\x03", "Enter to send");
+  expect(code).toBe(130);
+  expect(statuses.at(-1)).toBe("idle");
 });
 
 test("redirected output holds no status reports", async () => {

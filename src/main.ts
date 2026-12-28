@@ -71,20 +71,52 @@ async function askAgent(request: string) {
   if (!alreadyOnScreen) await Bun.write(Bun.stdout, `${answer}\n`);
 }
 
+/** The composer draws on stdout and reads keys from stdin. It loads only when it is used. */
+function canCompose(): boolean {
+  return Boolean(
+    process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY,
+  );
+}
+
+async function composeForAgent() {
+  const { compose } = await import("./composer.ts");
+  const { request } = await compose(["an agent"]);
+  return askAgent(request);
+}
+
+async function composeForGraph(graphs: Map<string, Graph>): Promise<unknown> {
+  const { compose } = await import("./composer.ts");
+  const entries = [...graphs].sort(([a], [b]) =>
+    a === "default" ? -1 : b === "default" ? 1 : 0,
+  );
+  const labels = entries.map(([name, graph]) =>
+    name === "default" ? `${graph.name || "default"} (default)` : name,
+  );
+  const { request, target } = await compose(labels);
+  const [, graph] = entries[target] as [string, Graph];
+  return graph(request);
+}
+
 async function run(words: string[]) {
   const file = findGraphFile();
+  const composing = words.length === 0 && canCompose();
   if (file === undefined) {
     const [request] = words;
-    if (request === undefined || words.length > 1) {
+    if (!composing && (request === undefined || words.length > 1)) {
       throw new UserFacingError(
         `Without ${GRAPH_FILE} there are no graphs to name. Put quotes around a request`,
       );
     }
     console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
-    return askAgent(request);
+    return request === undefined ? composeForAgent() : askAgent(request);
   }
-  const [graph, args] = choose(await loadGraphs(file), words);
-  const result = await graph(...args);
+  const graphs = await loadGraphs(file);
+  let result: unknown;
+  if (composing) result = await composeForGraph(graphs);
+  else {
+    const [graph, args] = choose(graphs, words);
+    result = await graph(...args);
+  }
   if (typeof result === "string") await Bun.write(Bun.stdout, `${result}\n`);
 }
 
@@ -146,6 +178,10 @@ async function main([command, ...words]: string[]): Promise<number> {
   }
   if (command === "run") {
     await run(words);
+    return 0;
+  }
+  if (command === "agent" && words.length === 0 && canCompose()) {
+    await composeForAgent();
     return 0;
   }
   if (command === "agent" && first !== undefined && rest.length === 0) {

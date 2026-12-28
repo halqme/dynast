@@ -6,9 +6,10 @@ the code decides what happens next, and agents do the work inside each step.
 Usage:
   dynast run "request"           Run the default graph
   dynast run <name> [args...]    Run a named graph
+  dynast run                     Write a request in the terminal, and pick the graph with Tab
   dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
   dynast view [files...]         Do the same as check, but draw the chart as text
-  dynast agent "request"         Ask an agent once, without a graph
+  dynast agent ["request"]       Ask an agent once, without a graph
   dynast ask "question" [answers...]
                                  Ask a person. Exits 0 for the first answer, 1 for any other
   dynast skill [name]            Print a guide for agents
@@ -19,6 +20,7 @@ Then prove the graph with \`dynast check\`, which starts no agents and costs not
 
 const run = `dynast run "request"           Run the default graph
 dynast run <name> [args...]    Run a named graph
+dynast run                     Write a request in the terminal, and pick the graph with Tab
 
 Finds dynast.config.ts in this folder or the nearest one above it, and runs there.
 This starts real agents, which cost money and can change files.
@@ -27,6 +29,11 @@ This starts real agents, which cost money and can change files.
   dynast run review 12             Calls \`export function review\` with "12". Arguments are strings
 
 Without a dynast.config.ts, a request goes to an agent once.
+
+Without a request, a box opens for writing one over several lines, as in a chat.
+Enter sends it, and Shift+Enter or Ctrl+J starts a new line. Tab moves it to the next graph,
+which gets the whole request as its one argument. The box opens only when stdin, stdout,
+and stderr are all a terminal.
 
 Output: what the graph returns, if it is a string, goes to stdout. Progress and questions go to stderr.
 Exit code: 0 when the graph ends, 1 when it throws.
@@ -49,9 +56,10 @@ Exit code: 1 when there is an error, 0 otherwise.
 A clean result does not prove that every branch was followed. When one is missing from the chart,
 or a message is unclear, see "How the checker works" in \`dynast skill dynast-reference\`.`;
 
-const agent = `dynast agent "request"    Ask an agent once, without a graph
+const agent = `dynast agent ["request"]    Ask an agent once, without a graph
 
 Uses the same agent as steps do. See DYNAST_AGENT in \`dynast help run\`.
+Without a request, a box opens for writing one, as for \`dynast run\`.
 
 Output: the answer goes to stdout, and progress to stderr.
 Exit code: 1 when the agent fails, 0 otherwise.

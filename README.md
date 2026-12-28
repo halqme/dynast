@@ -53,6 +53,8 @@ dynast view
 dynast run "Add a --json flag to the list command"
 ```
 
+A long request is easier to write in the terminal. Run `dynast run` without one, and a box opens as in a chat: Enter sends the request, Shift+Enter or Ctrl+J starts a new line, and Tab gives it to another graph.
+
 `dynast view` follows every path without running any step, draws the chart in the terminal, and reports mistakes such as loops that never end or code that throws a `TypeError`.
 
 <details>
@@ -130,16 +132,17 @@ Dynast runs in any terminal. In one that supports the [Program Status Protocol](
 
 ## Commands
 
-| Command                              | What it does                                                |
-| ------------------------------------ | ----------------------------------------------------------- |
-| `dynast run "request"`               | Run the default graph                                       |
-| `dynast run <name> [args...]`        | Run a named graph                                           |
-| `dynast view [files...]`             | Follow every path without running steps, and draw the chart |
-| `dynast check [files...]`            | The same, but print the chart as Mermaid source             |
-| `dynast agent "request"`             | Ask an agent once, without a graph                          |
-| `dynast ask "question" [answers...]` | Ask a person. Exits 0 for the first answer, 1 for any other |
-| `dynast skill [name]`                | Print a guide for agents                                    |
-| `dynast help [command]`              | Explain one command, or list them all                       |
+| Command                              | What it does                                                 |
+| ------------------------------------ | ------------------------------------------------------------ |
+| `dynast run "request"`               | Run the default graph                                        |
+| `dynast run <name> [args...]`        | Run a named graph                                            |
+| `dynast run`                         | Write a request in the terminal, and pick the graph with Tab |
+| `dynast view [files...]`             | Follow every path without running steps, and draw the chart  |
+| `dynast check [files...]`            | The same, but print the chart as Mermaid source              |
+| `dynast agent ["request"]`           | Ask an agent once, without a graph                           |
+| `dynast ask "question" [answers...]` | Ask a person. Exits 0 for the first answer, 1 for any other  |
+| `dynast skill [name]`                | Print a guide for agents                                     |
+| `dynast help [command]`              | Explain one command, or list them all                        |
 
 Because `agent` and `ask` exit with a status, small jobs need no graph at all:
 
