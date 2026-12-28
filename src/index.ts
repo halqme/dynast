@@ -2,7 +2,7 @@
 import { connect } from "./acp.ts";
 import { streamAndCollect } from "./process.ts";
 import { runStep } from "./step.ts";
-import { question, showProgress } from "./terminal.ts";
+import { question, showStepEnd, showStepStart } from "./terminal.ts";
 
 /** Starts an agent. Takes a request and returns the answer. Throws on failure. */
 export type Launch = (ask: string) => Promise<string>;
@@ -20,9 +20,12 @@ export function step<T>(
   run: () => T | Promise<T>,
   cases?: NoInfer<T>[],
 ): Promise<T> {
-  const announced = () => {
-    showProgress(`▶ ${name}\n`);
-    return run();
+  const announced = async () => {
+    const start = performance.now();
+    showStepStart(name);
+    const result = await run();
+    showStepEnd(name, performance.now() - start, !isNotOk(result));
+    return result;
   };
   return runStep(name, announced, cases);
 }
@@ -42,11 +45,10 @@ export function agent(
  */
 export function sh(command: string): Promise<{ ok: boolean; out: string }> {
   return step(command, async () => {
-    const { ok, stdout } = await streamAndCollect([
-      "sh",
-      "-c",
-      `exec 2>&1\n${command}`,
-    ]);
+    const { ok, stdout } = await streamAndCollect(
+      ["sh", "-c", `exec 2>&1\n${command}`],
+      "dim",
+    );
     return { ok, out: stdout };
   }, [
     { ok: true, out: "" },
@@ -96,5 +98,14 @@ function defaultLaunch(): Launch {
   if (Bun.which("claude-agent-acp")) return acp("claude-agent-acp");
   throw new Error(
     "claude-agent-acp is missing. Install it with `npm install -g @agentclientprotocol/claude-agent-acp`, or name another agent in DYNAST_AGENT",
+  );
+}
+
+function isNotOk(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "ok" in result &&
+    result.ok === false
   );
 }

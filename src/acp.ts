@@ -5,7 +5,8 @@ import {
   PROTOCOL_VERSION,
 } from "@agentclientprotocol/sdk";
 import { trackProcessTree } from "./process.ts";
-import { question, showProgress } from "./terminal.ts";
+import { markdownWriter } from "./style.ts";
+import { question, showProgress, showToolCall } from "./terminal.ts";
 
 export async function connect(
   command: string[],
@@ -29,10 +30,10 @@ export async function connect(
   })();
 
   let answer = "";
-  let lineOpen = false;
-  const line = (text: string) => {
-    showProgress(`${lineOpen ? "\n" : ""}${text}\n`);
-    lineOpen = false;
+  const prose = markdownWriter(showProgress);
+  const showTool = (title: string) => {
+    prose.end();
+    showToolCall(title);
   };
   const titles = new Map<string, string>();
 
@@ -45,21 +46,21 @@ export async function connect(
         const { text } = update.content;
         if (!text) return;
         answer += text;
-        showProgress(text);
-        lineOpen = !text.endsWith("\n");
+        prose.write(text);
       } else if (update.sessionUpdate === "tool_call") {
         answer = "";
         titles.set(update.toolCallId, update.title);
-        line(`  ・${update.title}`);
+        showTool(update.title);
       } else if (update.sessionUpdate === "tool_call_update" && update.title) {
         if (titles.get(update.toolCallId) !== update.title)
-          line(`  ・${update.title}`);
+          showTool(update.title);
         titles.set(update.toolCallId, update.title);
       }
     })
     .onRequest(
       methods.client.session.requestPermission,
       async ({ params, signal }) => {
+        prose.end();
         const { toolCall, options } = params;
         const title =
           toolCall.title ??
@@ -117,7 +118,7 @@ export async function connect(
       { cause: error },
     );
   } finally {
-    if (lineOpen) showProgress("\n");
+    prose.end();
     killAgent();
   }
 }

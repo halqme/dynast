@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { showProgress } from "./terminal.ts";
+import { showStepFailure } from "./terminal.ts";
 
 export type Rehearsal = (
   name: string,
@@ -22,7 +22,7 @@ export async function runStep<T>(
   try {
     return await run();
   } catch (error) {
-    showProgress(`✗ ${name}\n`);
+    showStepFailure(name);
     throw error;
   }
 }

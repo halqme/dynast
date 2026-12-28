@@ -1,8 +1,12 @@
+import { paint } from "./style.ts";
 import { showProgress } from "./terminal.ts";
 
 const running = new Set<number>();
 
-export async function streamAndCollect(command: string[]) {
+export async function streamAndCollect(
+  command: string[],
+  look: "plain" | "dim" = "plain",
+) {
   const child = Bun.spawn(command, {
     stdin: "ignore",
     stdout: "pipe",
@@ -17,7 +21,7 @@ export async function streamAndCollect(command: string[]) {
       const add = (text: string) => {
         own += text;
         all += text;
-        if (text) showProgress(text);
+        if (text) showProgress(look === "dim" ? paint("dim", text) : text);
       };
       for await (const chunk of stream)
         add(decoder.decode(chunk, { stream: true }));
