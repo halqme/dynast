@@ -1,10 +1,11 @@
 import { acp, agent, ask, sh, step } from "dynast";
 
+const opus = acp("env ANTHROPIC_MODEL=opus claude-agent-acp");
 const sonnet = acp("env ANTHROPIC_MODEL=sonnet claude-agent-acp");
 const haiku = acp("env ANTHROPIC_MODEL=haiku claude-agent-acp");
 
 export default async function change(request: string) {
-  await agent("Do the work", request, sonnet);
+  await agent("Do the work", request, opus);
   await review();
 }
 
