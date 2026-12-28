@@ -31,12 +31,13 @@ This starts real agents, which cost money and can change files.
 Without a dynast.config.ts, a request goes to an agent once.
 
 Without a request, a box opens for writing one over several lines, as in a chat.
-Enter sends it, and Shift+Enter or Ctrl+J starts a new line. Tab moves it to the next graph,
-which gets the whole request as its one argument. The box opens only when stdin, stdout,
-and stderr are all a terminal.
+Enter starts a new line, and Meta+Enter or Cmd+Enter sends it. Tab moves it to the next graph,
+which gets the whole request as its one argument. Above the box are the steps that graph takes.
+Ctrl+C, or Ctrl+D in an empty box, pressed twice, leaves without running anything.
+The box opens only when stdin, stdout, and stderr are all a terminal.
 
 Output: what the graph returns, if it is a string, goes to stdout. Progress and questions go to stderr.
-Exit code: 0 when the graph ends, 1 when it throws.
+Exit code: 0 when the graph ends or the box is left, 1 when it throws.
 Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds
 an answer or its number, and a closed stdin stops the graph.
 Agent: DYNAST_AGENT picks the one that steps use by default, as "acp:<command>" or "<command>".

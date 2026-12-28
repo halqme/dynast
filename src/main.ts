@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { check, type Graph } from "./check.ts";
+import { check, type Graph, route } from "./check.ts";
 import { commandHelp, overview } from "./help.ts";
 import * as dynast from "./index.ts";
 import { killAllTrees } from "./process.ts";
@@ -80,8 +80,9 @@ function canCompose(): boolean {
 
 async function composeForAgent() {
   const { compose } = await import("./composer.ts");
-  const { request } = await compose(["an agent"]);
-  return askAgent(request);
+  const composed = await compose([{ label: "an agent" }]);
+  if (composed === undefined) return quit();
+  return askAgent(composed.request);
 }
 
 async function composeForGraph(graphs: Map<string, Graph>): Promise<unknown> {
@@ -89,12 +90,16 @@ async function composeForGraph(graphs: Map<string, Graph>): Promise<unknown> {
   const entries = [...graphs].sort(([a], [b]) =>
     a === "default" ? -1 : b === "default" ? 1 : 0,
   );
-  const labels = entries.map(([name, graph]) =>
-    name === "default" ? `${graph.name || "default"} (default)` : name,
+  const targets = await Promise.all(
+    entries.map(async ([name, graph]) => ({
+      label: name === "default" ? `${graph.name || "default"} (default)` : name,
+      steps: await route(graph),
+    })),
   );
-  const { request, target } = await compose(labels);
-  const [, graph] = entries[target] as [string, Graph];
-  return graph(request);
+  const composed = await compose(targets);
+  if (composed === undefined) return quit();
+  const [, graph] = entries[composed.target] as [string, Graph];
+  return graph(composed.request);
 }
 
 async function run(words: string[]) {
@@ -222,6 +227,11 @@ function finish(code: number): never {
 function interrupt(code: number): never {
   showOutcome("idle");
   finish(code);
+}
+
+/** The person chose to leave, so nothing failed. */
+function quit(): never {
+  return interrupt(0);
 }
 
 process.on("SIGINT", () => interrupt(130));

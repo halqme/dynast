@@ -1,26 +1,51 @@
 import {
   Editor,
+  isKeyRelease,
+  KeybindingsManager,
   matchesKey,
   ProcessTerminal,
+  setKeybindings,
   Text,
+  TUI_KEYBINDINGS,
   TuiMainScreen,
+  truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { paint } from "./style.ts";
 import { showWaiting } from "./terminal.ts";
 
+/** Who can get the request, and the steps it would go through. */
+export type Target = { label: string; steps?: readonly string[] };
+
 const plain = (text: string) => text;
+const QUIT_WINDOW_MS = 2000;
+const SEND_HINT = "Meta+Enter to send";
 
 /**
  * Lets a person write a request over several lines, and pick with Tab which of `targets` gets it.
- * Resolves with the request and the chosen target. Ctrl-C stops the program, as it does elsewhere.
+ * Resolves with the request and the chosen target, or with undefined when the person quits by
+ * pressing Ctrl-C, or Ctrl-D in an empty box, twice.
  */
 export function compose(
-  targets: readonly string[],
-): Promise<{ request: string; target: number }> {
+  targets: readonly Target[],
+): Promise<{ request: string; target: number } | undefined> {
   let target = 0;
   const terminal = new ProcessTerminal();
   const tui = new TuiMainScreen(terminal);
   const heading = new Text("", 0, 0);
+  let routeLine = "";
+  // One line, cut at the edge, so a long graph does not push the box down.
+  const route = {
+    render: (width: number) =>
+      routeLine ? [truncateToWidth(routeLine, width, "…")] : [],
+    invalidate: () => {},
+  };
+  // Enter writes a line, as in a document. Sending is deliberate, so it takes a modifier.
+  setKeybindings(
+    new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.input.newLine": ["enter", "shift+enter", "ctrl+j"],
+      "tui.input.submit": [],
+    }),
+  );
   const editor = new Editor(tui, {
     borderColor: (line) => paint("dim", line),
     selectList: {
@@ -31,44 +56,92 @@ export function compose(
       noMatch: plain,
     },
   });
-  const keys = [
-    "Enter to send",
-    "Shift+Enter or Ctrl+J for a new line",
-    ...(targets.length > 1 ? ["Tab for another graph"] : []),
-    "Ctrl+C to quit",
-  ];
-  const hint = new Text(paint("dim", keys.join(" · ")), 0, 0);
-  const showTarget = () =>
-    heading.setText(
-      paint(["bold", "yellow"], `? Request for ${targets[target]}`),
-    );
-  showTarget();
+  const hint = new Text(paint("dim", SEND_HINT), 0, 0);
+  const label = () => (targets[target] as Target).label;
+  const show = () => {
+    const tabs =
+      targets.length === 1
+        ? label()
+        : `${targets
+            .map((each, i) =>
+              i === target
+                ? paint("inverse", ` ${each.label} `)
+                : ` ${paint("dim", each.label)} `,
+            )
+            .join("")} ${paint("dim", "⇥")}`;
+    heading.setText(`${paint(["bold", "yellow"], "? Request for")} ${tabs}`);
+    const steps = (targets[target] as Target).steps ?? [];
+    routeLine =
+      steps.length === 0
+        ? ""
+        : paint(
+            "dim",
+            `${paint("yellow", "●")} ${["here", ...steps].join(" → ")}`,
+          );
+  };
+  show();
   tui.addChild(heading);
+  tui.addChild(route);
   tui.addChild(editor);
   tui.addChild(hint);
   tui.setFocus(editor);
   showWaiting("Write a request");
 
-  const done = Promise.withResolvers<{ request: string; target: number }>();
-  editor.onSubmit = (request) => {
-    if (!request) return;
-    // Leave only the request on screen, as a question leaves only its answer.
+  const done = Promise.withResolvers<
+    { request: string; target: number } | undefined
+  >();
+  let quitArmed: ReturnType<typeof setTimeout> | undefined;
+  const leave = (request?: string) => {
+    clearTimeout(quitArmed);
     tui.clear();
-    tui.addChild(heading);
-    tui.addChild(new Text(request, 0, 0));
+    if (request !== undefined) {
+      // Leave only the request on screen, as a question leaves only its answer.
+      tui.addChild(
+        new Text(paint(["bold", "yellow"], `? Request for ${label()}`), 0, 0),
+      );
+      tui.addChild(new Text(request, 0, 0));
+    }
     tui.renderNow(true);
     tui.stop();
-    done.resolve({ request, target });
+    done.resolve(request === undefined ? undefined : { request, target });
   };
+
+  const disarm = () => {
+    clearTimeout(quitArmed);
+    quitArmed = undefined;
+    hint.setText(paint("dim", SEND_HINT));
+  };
+  const askToQuit = (key: string) => {
+    if (quitArmed) return leave();
+    hint.setText(paint("yellow", `Press ${key} again to quit`));
+    quitArmed = setTimeout(() => {
+      disarm();
+      tui.requestRender();
+    }, QUIT_WINDOW_MS);
+  };
+
   tui.addInputListener((data) => {
-    if (matchesKey(data, "ctrl+c")) {
-      tui.stop();
-      process.kill(process.pid, "SIGINT");
+    // Listeners also hear a key being let go, which is not a second press.
+    if (isKeyRelease(data)) return undefined;
+    const quitKey = matchesKey(data, "ctrl+c")
+      ? "Ctrl+C"
+      : matchesKey(data, "ctrl+d") && editor.getText() === ""
+        ? "Ctrl+D"
+        : undefined;
+    if (quitKey) {
+      askToQuit(quitKey);
+      tui.requestRender();
+      return { consume: true };
+    }
+    if (quitArmed) disarm();
+    if (matchesKey(data, "alt+enter") || matchesKey(data, "super+enter")) {
+      const request = editor.getExpandedText().trim();
+      if (request) leave(request);
       return { consume: true };
     }
     if (matchesKey(data, "tab") && targets.length > 1) {
       target = (target + 1) % targets.length;
-      showTarget();
+      show();
       tui.requestRender();
       return { consume: true };
     }

@@ -53,6 +53,12 @@ export async function check(graphs: Map<string, Graph>) {
   };
 }
 
+/** The steps a graph takes when every step gives its first case, each named once, in order. */
+export async function route(graph: Graph): Promise<string[]> {
+  const { visits } = await rehearse(graph, { prefix: [] }, WORLDS[0]);
+  return [...new Set(visits.map((visit) => visit.name))];
+}
+
 async function explore(graph: Graph, name: string) {
   const edges = new Map<string, Edge>();
   const errors = new Set<string>();

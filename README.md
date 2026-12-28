@@ -53,7 +53,7 @@ dynast view
 dynast run "Add a --json flag to the list command"
 ```
 
-A long request is easier to write in the terminal. Run `dynast run` without one, and a box opens as in a chat: Enter sends the request, Shift+Enter or Ctrl+J starts a new line, and Tab gives it to another graph.
+A long request is easier to write in the terminal. Run `dynast run` without one, and a box opens as in a chat: Enter starts a new line, Meta+Enter or Cmd+Enter sends the request, and Tab gives it to another graph. Above the box are the steps the chosen graph takes. Press Ctrl+C or Ctrl+D twice to leave.
 
 `dynast view` follows every path without running any step, draws the chart in the terminal, and reports mistakes such as loops that never end or code that throws a `TypeError`.
 
