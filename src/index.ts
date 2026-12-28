@@ -1,3 +1,4 @@
+/// <reference types="bun" preserve="true" />
 import { connect } from "./acp.ts";
 import { streamAndCollect } from "./process.ts";
 import { runStep } from "./step.ts";
