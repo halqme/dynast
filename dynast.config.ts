@@ -6,7 +6,7 @@ const haiku = acp("env ANTHROPIC_MODEL=haiku claude-agent-acp");
 
 export default async function change(request: string) {
   await agent("Do the work", request, opus);
-  await review();
+  return review();
 }
 
 export async function review() {
@@ -14,6 +14,7 @@ export async function review() {
     await agent("Clean up the comments", "/pstack:no-comments", sonnet);
   await pass();
   while (true) {
+    if (!(await hasChanges())) return "There are no uncommitted changes left";
     const next = await ask("The checks pass. What next?", [
       "Commit",
       "Review",
@@ -35,6 +36,14 @@ export async function review() {
       await pass();
     }
   }
+}
+
+function hasChanges() {
+  return step(
+    "Are there uncommitted changes?",
+    async () => (await Bun.$`git status --porcelain`.text()).trim() !== "",
+    [true, false],
+  );
 }
 
 function isLargeChange() {

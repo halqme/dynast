@@ -3,7 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "description": "A thin runtime for running graphs of agents, written in TypeScript",
-  "type": "module",
   "bin": {
     "dynast": "src/main.ts"
   },
@@ -11,6 +10,7 @@
     "dist/*.d.ts",
     "src"
   ],
+  "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -25,7 +25,8 @@
     "format": "bun fmt --write .",
     "lint": "bun lint",
     "prepack": "bun run build:types",
-    "test": "bun test"
+    "test": "bun test",
+    "dev": "bun run src/main.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.16.1",
