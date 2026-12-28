@@ -214,6 +214,47 @@ export default async () => {
   expect(err.match(/q1\n {2}1\) a\n {2}2\) b\n> /g)).toHaveLength(1);
 });
 
+async function inTerminal(args: string[], keys: string) {
+  let screen = "";
+  const decoder = new TextDecoder();
+  const child = Bun.spawn([...program, ...args], {
+    cwd: dir,
+    env: { ...process.env, DYNAST_AGENT: join(dir, "agent") },
+    terminal: {
+      cols: 80,
+      rows: 24,
+      data(_, bytes) {
+        screen += decoder.decode(bytes, { stream: true });
+      },
+    },
+  });
+  while (!screen.includes("Enter to choose")) await Bun.sleep(10);
+  child.terminal?.write(keys);
+  const code = await child.exited;
+  return { screen: Bun.stripANSI(screen), code };
+}
+
+test.each([
+  ["\r", "a"],
+  ["\x1b[B\x1b[B\r", "c"],
+  ["jjk\r", "b"],
+  ["\x1b[A\r", "c"],
+  ["3\r", "c"],
+])("in a terminal, keys %p choose %p", async (keys, answer) => {
+  await put(
+    "dynast.config.ts",
+    `import { ask } from "dynast";
+export default async () => "chose " + (await ask("q", ["a", "b", "c"]));`,
+  );
+  const { screen, code } = await inTerminal(["run", "x"], keys);
+  expect(code).toBe(0);
+  expect(screen).toContain(`chose ${answer}`);
+});
+
+test("in a terminal, Ctrl-C stops a question", async () => {
+  expect((await inTerminal(["ask", "q"], "\x03")).code).toBe(130);
+});
+
 test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
   "%s also stops the children of an agent",
   async (signal) => {

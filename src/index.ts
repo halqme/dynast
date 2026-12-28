@@ -56,7 +56,11 @@ export function sh(command: string): Promise<{ ok: boolean; out: string }> {
   ]);
 }
 
-/** Asks a person and returns the chosen answer. Accepts an answer or its number, and asks again otherwise. */
+/**
+ * Asks a person and returns the chosen answer.
+ * In a terminal they pick it with the arrow keys or its number. Otherwise a line is read,
+ * holding an answer or its number, and the question is asked again until one matches.
+ */
 export function ask<const T extends string>(
   text: string,
   choices: T[],
