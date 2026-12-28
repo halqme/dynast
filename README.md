@@ -1,30 +1,6 @@
 # Dynast
 
-Dynast is a thin runtime for running graphs of agents. A graph is a plain TypeScript function: the code decides what happens next, and agents do the work inside each step. Loops and branches are ordinary `for` and `if`.
-
-## Install
-
-Dynast needs [Bun](https://bun.sh) and is not on npm yet. From a checkout of this repository:
-
-```sh
-bun install
-bun run build:types
-bun link
-```
-
-This puts the `dynast` command in Bun's global bin directory. For editor types, run `bun link dynast` in the project that holds your graph.
-
-By default, Dynast runs Claude Code through ACP, the Agent Client Protocol:
-
-```sh
-npm install -g @agentclientprotocol/claude-agent-acp
-```
-
-To use another agent, set `DYNAST_AGENT` to a command that takes the request as its last argument, or to `acp:<command>` for one that speaks ACP.
-
-## Example
-
-Save this as `dynast.config.ts` in your project. It makes a change, gives the agent three tries to fix failing tests, then asks you what to do with the review.
+Dynast runs graphs of agents. A graph is a plain TypeScript function: the code decides what happens next, and agents do the work inside each step. Loops are `for`, branches are `if`, parallel work is `Promise.all`, and stopping is `throw`.
 
 ```ts
 import { agent, ask, sh } from "dynast";
@@ -46,13 +22,149 @@ export default async function change(request: string) {
 }
 ```
 
-Check the graph, then run it:
+## Install
+
+Dynast runs on [Bun](https://bun.sh) 1.5 or later.
 
 ```sh
-dynast check
+npm install -g dynast
+```
+
+`bun add -g dynast` works too. For editor types in the project that holds your graph, also add it there:
+
+```sh
+npm install -D dynast
+```
+
+By default, each `agent` step runs Claude Code through [ACP](https://agentclientprotocol.com), the Agent Client Protocol, which needs its adapter:
+
+```sh
+npm install -g @agentclientprotocol/claude-agent-acp
+```
+
+To use another agent, set `DYNAST_AGENT` to `acp:<command>` for one that speaks ACP, such as `acp:codex-acp`, or to a command that takes the request as its last argument. A single step can pick its own agent with `acp(...)` or `cli(...)`.
+
+## Use
+
+Save the graph above as `dynast.config.ts` at the root of your project. Then draw it, and run it:
+
+```sh
+dynast view
 dynast run "Add a --json flag to the list command"
 ```
 
-`dynast check` follows every path without running any steps, prints a Mermaid flowchart, and reports mistakes such as loops that never end.
+`dynast view` follows every path without running any step, draws the chart in the terminal, and reports mistakes such as loops that never end or code that throws a `TypeError`.
 
-Run `dynast help` for all commands, or `dynast skill` for a guide to writing graphs that you can give to an agent.
+<details>
+<summary>The chart for the graph above</summary>
+
+```text
+                        ╭───────────╮
+                        │  change   │
+                        │ (default) │
+                        ╰─────┬─────╯
+                              │
+                              │
+                              │
+                              ▼
+                       ┌─────────────┐
+                       │ Do the work │
+                       └──────┬──────┘
+                              │
+                              │
+                              │
+                              ▼
+                         ┌──────────┐
+                         │ bun test │
+                         └──┬─┬───┬─┘
+                            │ │ ▲ │
+                            │ │ │ │
+            ┌───────────────┘ │ │ └───────────────────┐
+            │                 │ └───┐                 │
+            │                 │     │                 │
+         ok: true         ok: false │        ok: false (visit 4)
+            │                 │     │                 │
+            │                 │     │                 ▼
+            ▼                 ▼     │         ╭──────────────╮
+       ┌────────┐      ┌────────────┴──┐      │  Stops: The  │
+       │ Review │      │ Fix the tests │      │ tests still  │
+       └────┬───┘      └───────────────┘      │ fail after 3 │
+            │                                 │    fixes     │
+            │                                 ╰──────────────╯
+            │
+            │
+            │
+            ▼
+      ┌───────────┐
+      │  Fix the  │
+      │ findings? │
+      └────┬─┬────┘
+           │ │
+           │ │
+     ┌─────┘ └────┐
+     │            │
+    Fix           │
+     │            │
+     ▼            │
+┌──────────┐      │
+│ Fix the  │    Leave
+│ findings │      │
+└────┬─────┘      │
+     │            │
+     │            │
+     └─────┐ ┌────┘
+           │ │
+           ▼ ▼
+         ╭─────╮
+         │ End │
+         ╰─────╯
+```
+
+</details>
+
+While a graph runs, each step shows its progress and how long it took. When the graph asks you something, pick an answer with the arrow keys or its number, and press Enter.
+
+`export default` is the graph that `dynast run "request"` uses. Every other exported function is a graph you run by name, with the rest of the words as its arguments: `dynast run review 12`. Without a `dynast.config.ts`, `dynast run "request"` asks an agent once.
+
+## Commands
+
+| Command                              | What it does                                                |
+| ------------------------------------ | ----------------------------------------------------------- |
+| `dynast run "request"`               | Run the default graph                                       |
+| `dynast run <name> [args...]`        | Run a named graph                                           |
+| `dynast view [files...]`             | Follow every path without running steps, and draw the chart |
+| `dynast check [files...]`            | The same, but print the chart as Mermaid source             |
+| `dynast agent "request"`             | Ask an agent once, without a graph                          |
+| `dynast ask "question" [answers...]` | Ask a person. Exits 0 for the first answer, 1 for any other |
+| `dynast skill`                       | Print a guide to writing graphs, as a skill for agents      |
+
+Because `agent` and `ask` exit with a status, small jobs need no graph at all:
+
+```sh
+until bun test; do dynast agent "Fix the failing tests"; done
+dynast ask "Push?" && git push
+```
+
+## Parts
+
+| Part                            | What it does                                                         |
+| ------------------------------- | -------------------------------------------------------------------- |
+| `step(name, run, cases?)`       | Runs a function and returns its result. One box in the chart         |
+| `agent(name, request, launch?)` | Asks an agent and returns its answer. Throws on failure              |
+| `sh(command)`                   | Runs a shell command and returns `{ ok, out }`. Does not throw       |
+| `ask(question, answers)`        | Asks a person and returns the chosen answer                          |
+| `acp(command)`, `cli(command)`  | Make a `launch` for an agent that speaks ACP, or for a plain command |
+
+`agent`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
+
+## Let an agent write the graph
+
+`dynast skill` prints a guide to writing graphs, with the source of every part in this version. Give it to an agent, for example as a Claude Code skill, and ask it to turn your workflow into a `dynast.config.ts`:
+
+```sh
+mkdir -p .claude/skills/dynast && dynast skill > .claude/skills/dynast/SKILL.md
+```
+
+## License
+
+MIT
