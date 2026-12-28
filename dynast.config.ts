@@ -4,12 +4,18 @@ const opus = acp("env ANTHROPIC_MODEL=opus claude-agent-acp");
 const sonnet = acp("env ANTHROPIC_MODEL=sonnet claude-agent-acp");
 const haiku = acp("env ANTHROPIC_MODEL=haiku claude-agent-acp");
 
+// A person decides what to commit, so agents leave their work uncommitted.
+const LEAVE_UNCOMMITTED =
+  "\nDo not commit. A person reviews the changes first.";
+
 export default async function change(request: string) {
-  await agent("Do the work", request, opus);
-  return review(request);
+  const start = await head();
+  await agent("Do the work", request + LEAVE_UNCOMMITTED, opus);
+  return review(request, start);
 }
 
-export async function review(request?: string) {
+export async function review(request?: string, start?: string) {
+  if (start !== undefined && (await head()) !== start) await uncommit(start);
   if (await isLargeChange())
     await agent("Clean up the comments", "/pstack:no-comments", sonnet);
   await pass();
@@ -33,12 +39,34 @@ export async function review(request?: string) {
     if ((await ask("Fix the findings?", ["Fix", "Leave"])) === "Fix") {
       await agent(
         "Fix the findings",
-        `Verify these findings and fix the ones that hold.\n${findings}`,
+        `Verify these findings and fix the ones that hold.${LEAVE_UNCOMMITTED}\n${findings}`,
         sonnet,
       );
       await pass();
     }
   }
+}
+
+function head() {
+  return step(
+    "Which commit is checked out?",
+    async () => (await Bun.$`git rev-parse HEAD`.text()).trim(),
+    ["a commit", "a newer commit"],
+  );
+}
+
+/** An agent committed anyway. Its work goes back to uncommitted changes, for a person to judge. */
+async function uncommit(start: string) {
+  if (
+    (await ask(
+      "An agent committed its work. Undo the commit, keeping the changes?",
+      ["Undo", "Keep"],
+    )) === "Keep"
+  )
+    return;
+  await step("Undo the agent's commits", async () => {
+    await Bun.$`git reset --soft ${start}`;
+  });
 }
 
 function hasChanges() {
@@ -76,7 +104,7 @@ async function pass() {
     if (fixes === 3) throw new Error("The checks still fail after 3 fixes");
     await agent(
       "Fix the checks",
-      `The checks fail. Fix the cause.\n${result.out.slice(-20_000)}`,
+      `The checks fail. Fix the cause.${LEAVE_UNCOMMITTED}\n${result.out.slice(-20_000)}`,
       sonnet,
     );
   }
