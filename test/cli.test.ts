@@ -356,3 +356,18 @@ export default () => Promise.all([
   const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
   expect(() => process.kill(pid, 0)).toThrow();
 });
+
+test.each([[[]], [["help"]], [["--help"]]])(
+  "%p prints the overview and exits 0",
+  async (args) => {
+    const { out, err, code } = await dynast(args);
+    expect({ err, code }).toEqual({ err: "", code: 0 });
+    expect(out).toContain("Usage:");
+  },
+);
+
+test("an unknown command prints the overview and exits 1", async () => {
+  const { out, err, code } = await dynast(["frobnicate"]);
+  expect({ out, code }).toEqual({ out: "", code: 1 });
+  expect(err).toContain("Usage:");
+});

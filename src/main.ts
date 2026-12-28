@@ -128,6 +128,10 @@ function isHelpFlag(word: string | undefined): boolean {
 
 async function main([command, ...words]: string[]): Promise<number> {
   const [first, ...rest] = words;
+  if (command === undefined) {
+    console.log(overview);
+    return 0;
+  }
   if (command === "help" || isHelpFlag(command)) {
     const text = first === undefined ? overview : commandHelp.get(first);
     if (text === undefined || rest.length > 0)
@@ -135,7 +139,7 @@ async function main([command, ...words]: string[]): Promise<number> {
     console.log(text);
     return 0;
   }
-  const help = command === undefined ? undefined : commandHelp.get(command);
+  const help = commandHelp.get(command);
   if (help !== undefined && isHelpFlag(first) && rest.length === 0) {
     console.log(help);
     return 0;
