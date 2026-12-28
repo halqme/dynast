@@ -6,6 +6,8 @@
       "name": "dynast",
       "dependencies": {
         "@agentclientprotocol/sdk": "^2.16.1",
+        "@mermaid-js/diagram-flowchart": "13.0.0",
+        "@mermaid-js/mermaid-base": "13.0.0",
         "@types/bun": "^1.5.0",
       },
       "devDependencies": {
@@ -15,6 +17,14 @@
   },
   "packages": {
     "@agentclientprotocol/sdk": ["@agentclientprotocol/sdk@2.16.1", "", { "peerDependencies": { "@modelcontextprotocol/server": "^2.4.0", "zod": "^3.25.76 || ^4.0.0" }, "optionalPeers": ["@modelcontextprotocol/server"] }, "sha512-3+rJtBJ5DIKW6pqMV1Ny1rLi3SNlnOrvOZleS5TzFHpj/kvzqhrqIjW6duuroxxy0Wluiykw6uOM487Qda78QA=="],
+
+    "@mermaid-js/core": ["@mermaid-js/core@13.0.0", "", {}, "sha512-JRZ3X1hfxN/WOmtM+7eAAFoqOmnPWjti4i6O7csP7YVSVtwETZFMHdtj7uZ+sP1AqbOElO9cPCCPMdF6NZmjmQ=="],
+
+    "@mermaid-js/diagram-flowchart": ["@mermaid-js/diagram-flowchart@13.0.0", "", { "peerDependencies": { "@mermaid-js/core": "13.0.0", "@mermaid-js/shared": "13.0.0" } }, "sha512-w9WS/LHDkrxhhnjBHGH7uXi5yt6xu1KYg00HqC6O67mJxYKLmkI1Fc6z2eScwRQ4Sbx3BC0aYy9X8UzdSkjA2w=="],
+
+    "@mermaid-js/mermaid-base": ["@mermaid-js/mermaid-base@13.0.0", "", { "dependencies": { "@mermaid-js/core": "13.0.0" } }, "sha512-PwJMOTxGztNyocJeGWtWVtny3xnPdWjFK74q+LKk8zOWjjD0n10R00TStRT2AM+Bb9bieRM6axzNrioW/1Yi8A=="],
+
+    "@mermaid-js/shared": ["@mermaid-js/shared@13.0.0", "", { "peerDependencies": { "@mermaid-js/core": "13.0.0" } }, "sha512-6joIC1KFJ4v2GaAFG72ypXk5Ja5oH/HwN51gY7H28+gCb7ZRg91Z7cPDrW0e8QTSsOjXIEMkzDw4vtg1mNm8CQ=="],
 
     "@types/bun": ["@types/bun@1.5.0", "", { "dependencies": { "bun-types": "1.5.0" } }, "sha512-0M9ZFP/obsQnRCvch2JAtu4i4NOCs3Joij6C/vIeAnAql2Af90NZbgrFIOY/5KCZPQ0ModYyEfF6iCD95zsawQ=="],
 

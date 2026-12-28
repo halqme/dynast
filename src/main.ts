@@ -16,6 +16,7 @@ const usage = `Usage:
   dynast ask "question" [answers...]
                                  Ask a person. Exits 0 for the first answer, 1 for any other
   dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
+  dynast view [files...]         Do the same as check, but draw the chart as text
   dynast skill                   Print a guide to writing graphs, as a skill for agents`;
 
 class UserFacingError extends Error {}
@@ -96,7 +97,9 @@ async function run(words: string[]) {
   if (typeof result === "string") await Bun.write(Bun.stdout, `${result}\n`);
 }
 
-async function checkFiles(files: string[]): Promise<number> {
+type Draw = (diagram: string) => string | Promise<string>;
+
+async function checkFiles(files: string[], draw: Draw): Promise<number> {
   const found = findGraphFile();
   const targets =
     files.length > 0
@@ -109,8 +112,8 @@ async function checkFiles(files: string[]): Promise<number> {
   for (const file of targets) {
     if (!existsSync(file)) throw new UserFacingError(`${file} does not exist`);
     const { diagram, errors, notes } = await check(await loadGraphs(file));
-    if (targets.length > 1) console.log(`%% ${file}`);
-    console.log(diagram);
+    if (targets.length > 1) console.log(await draw(`%% ${file}`));
+    console.log(await draw(diagram));
     for (const note of notes) console.error(`note: ${note}`);
     for (const error of errors) console.error(`error: ${error}`);
     failed ||= errors.length > 0;
@@ -133,7 +136,14 @@ async function main([command, ...words]: string[]): Promise<number> {
     const choices = rest.length > 0 ? rest : ["Yes", "No"];
     return (await dynast.ask(first, choices)) === choices[0] ? 0 : 1;
   }
-  if (command === "check") return checkFiles(words);
+  if (command === "check") return checkFiles(words, (diagram) => diagram);
+  if (command === "view") {
+    const { drawText } = await import("./view.ts");
+    const width = process.stdout.isTTY ? process.stdout.columns : undefined;
+    return checkFiles(words, (diagram) =>
+      diagram.startsWith("%%") ? diagram.slice(3) : drawText(diagram, width),
+    );
+  }
   if (command === "skill") {
     console.log(`${guide}\n\`\`\`ts\n${parts}\`\`\``);
     return 0;

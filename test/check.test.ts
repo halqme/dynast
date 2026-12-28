@@ -216,3 +216,23 @@ test("the skill lists every part", async () => {
     expect(skill).toContain(`export function ${part}`);
   }
 });
+
+test("view draws the same chart as text, and reports the same mistakes", async () => {
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { ask, sh } from "dynast";
+export default async function release() {
+  if ((await ask('Push "main"?', ["Yes", "No"])) === "Yes") await sh("git push");
+}
+export async function stuck() { while (true) await sh("true"); }`,
+  );
+  const { stdout, stderr, exitCode } = Bun.spawnSync([...program, "view"], {
+    cwd: dir,
+  });
+  const out = stdout.toString();
+  expect(out).not.toContain("flowchart");
+  for (const box of ["release", 'Push "main"?', "git push", "End"])
+    expect(out).toMatch(new RegExp(`│ +${RegExp.escape(box)} +│`));
+  expect(stderr.toString()).toContain("error: ");
+  expect(exitCode).toBe(1);
+});
