@@ -92,8 +92,12 @@ async function read<T extends string>(
       const input = line.value.trim();
       const found =
         choices.find((choice) => choice === input) ??
-        choices[Number(input) - 1];
+        choices[Number(input) - 1] ??
+        choices.find((choice) => choice.toLowerCase() === input.toLowerCase());
       if (found !== undefined) return found;
+      process.stderr.write(
+        `${paint("red", `Type a number from 1 to ${choices.length}, or one of the answers.`)}\n`,
+      );
     }
   } finally {
     signal?.removeEventListener("abort", cancel);

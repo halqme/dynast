@@ -183,8 +183,14 @@ test.each([
   [["q"], "2\n", 1],
   [["q", "a", "b"], "a\n", 0],
   [["q", "a", "b"], "\n0\n3\nxxx\nb\n", 1],
+  [["q", "Yes", "No"], "no\n", 1],
 ])("ask %p answered with %p", async (args, stdin, code) => {
   expect((await dynast(["ask", ...args], { stdin })).code).toBe(code);
+});
+
+test("an answer that is not a choice is explained", async () => {
+  const { err } = await dynast(["ask", "q", "a", "b"], { stdin: "x\nb\n" });
+  expect(err).toContain("Type a number from 1 to 2, or one of the answers.");
 });
 
 test("closed stdin fails instead of asking again", async () => {
