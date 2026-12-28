@@ -214,7 +214,7 @@ export default async () => {
   expect(err.match(/q1\n {2}1\) a\n {2}2\) b\n> /g)).toHaveLength(1);
 });
 
-async function inTerminal(args: string[], keys: string) {
+async function inTerminal(args: string[], keys?: string) {
   let screen = "";
   const decoder = new TextDecoder();
   const child = Bun.spawn([...program, ...args], {
@@ -228,10 +228,28 @@ async function inTerminal(args: string[], keys: string) {
       },
     },
   });
-  while (!screen.includes("Enter to choose")) await Bun.sleep(10);
-  child.terminal?.write(keys);
+  if (keys !== undefined) {
+    while (!screen.includes("Enter to choose")) await Bun.sleep(10);
+    child.terminal?.write(keys);
+  }
   const code = await child.exited;
-  return { screen: Bun.stripANSI(screen), code };
+  return { screen: Bun.stripANSI(screen), statuses: statusesIn(screen), code };
+}
+
+/** Reads the OSC 7501 reports, as "state", "state/kind", or either followed by ": message". */
+function statusesIn(output: string): string[] {
+  return output
+    .split("\x1b]7501;")
+    .slice(1)
+    .map((report) => {
+      const [body = ""] = report.split("\x1b\\");
+      const { state, app, kind, msg } = Object.fromEntries(
+        body.split(":").map((pair) => pair.split(/=(.*)/s)),
+      );
+      expect(app).toBe("dynast");
+      const text = msg && Buffer.from(msg, "base64").toString();
+      return `${state}${kind ? `/${kind}` : ""}${text ? `: ${text}` : ""}`;
+    });
 }
 
 test.each([
@@ -252,7 +270,55 @@ export default async () => "chose " + (await ask("q", ["a", "b", "c"]));`,
 });
 
 test("in a terminal, Ctrl-C stops a question", async () => {
-  expect((await inTerminal(["ask", "q"], "\x03")).code).toBe(130);
+  const { code, statuses } = await inTerminal(["ask", "q"], "\x03");
+  expect(code).toBe(130);
+  expect(statuses.at(-1)).toBe("idle");
+});
+
+test("a terminal is told when a graph works, waits for a person, and is done", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { ask, step } from "dynast";
+export default async () => {
+  await step("直す\\n\\x1b[1mnow\\x07", () => {});
+  await ask("Push?", ["Yes", "No"]);
+  await step("push", () => {});
+};`,
+  );
+  expect((await inTerminal(["run", "x"], "\r")).statuses).toEqual([
+    "working: 直す now",
+    "blocked/question: Push?",
+    "working: 直す now",
+    "working: push",
+    "done",
+  ]);
+});
+
+test("a terminal is told when a graph fails", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { step } from "dynast";
+export default () => step("a", () => { throw new Error("no"); });`,
+  );
+  expect((await inTerminal(["run", "x"])).statuses).toEqual([
+    "working: a",
+    "error",
+  ]);
+});
+
+test("a declined question is done, not failed", async () => {
+  const { code, statuses } = await inTerminal(["ask", "q"], "2\r");
+  expect(code).toBe(1);
+  expect(statuses.at(-1)).toBe("done");
+});
+
+test("nothing is reported for a command that runs no step", async () => {
+  expect((await inTerminal(["run"])).statuses).toEqual([]);
+});
+
+test("redirected output holds no status reports", async () => {
+  const { out, err } = await dynast(["ask", "q"], { stdin: "1\n" });
+  expect(out + err).not.toContain("\x1b");
 });
 
 test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(

@@ -69,6 +69,7 @@ export async function connect(
         const chosen = await question(
           `Allow? ${title}`,
           options.map((option) => option.name),
+          "permission",
           signal,
         );
         const option = options.find((option) => option.name === chosen);
