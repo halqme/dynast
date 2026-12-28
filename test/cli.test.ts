@@ -59,88 +59,91 @@ export const notGraph = 1;
 `;
 
 test.each([
-  [["ログインを直して"], "fix:ログインを直して\n"],
+  [["Fix the naïve login ✓"], "fix:Fix the naïve login ✓\n"],
   [["fix", "a"], "fix:a\n"],
   [["default", "review"], "fix:review\n"],
   [["review", "12"], "review:12:normal\n"],
   [["review", "12", "deep"], "review:12:deep\n"],
-])("run %p はグラフを選ぶ", async (words, out) => {
-  await put("dynast.ts", graphs);
+])("run %p picks a graph", async (words, out) => {
+  await put("dynast.config.ts", graphs);
   expect(await dynast(["run", ...words])).toEqual({ out, err: "", code: 0 });
 });
 
-test("名前の打ち間違いには、グラフの一覧を出して止まる", async () => {
-  await put("dynast.ts", graphs);
+test("a mistyped name lists the graphs and stops", async () => {
+  await put("dynast.config.ts", graphs);
   const { out, err, code } = await dynast(["run", "reveiw", "12"]);
   expect({ out, code }).toEqual({ out: "", code: 1 });
-  expect(err).toContain("fix (既定)");
+  expect(err).toContain("fix (default)");
   expect(err).toContain("review");
   expect(err).not.toContain("notGraph");
 });
 
-test("既定のグラフがなければ、依頼を受けずに一覧を出す", async () => {
-  await put("dynast.ts", `export function review() {}`);
-  const { err, code } = await dynast(["run", "直して"]);
+test("without a default graph, a request lists the graphs", async () => {
+  await put("dynast.config.ts", `export function review() {}`);
+  const { err, code } = await dynast(["run", "fix"]);
   expect(code).toBe(1);
   expect(err).toContain("review");
 });
 
-test("dynast.ts を上へ探し、その場所で動かす", async () => {
-  await put("dynast.ts", graphs);
+test("the graph file is found upward and runs in its own directory", async () => {
+  await put("dynast.config.ts", graphs);
   mkdirSync(join(dir, "a/b"), { recursive: true });
   expect((await dynast(["run", "where"], { cwd: join(dir, "a/b") })).out).toBe(
     `${dir}\n`,
   );
 });
 
-test("同じ名前のパッケージが入っていても、自分の部品を使う", async () => {
+test("an installed package named dynast does not replace the parts", async () => {
   await put(
     "node_modules/dynast/index.js",
-    `export const sh = () => { throw new Error("別物") }`,
+    `export const sh = () => { throw new Error("wrong package") }`,
   );
   await put(
     "node_modules/dynast/package.json",
     `{"name":"dynast","main":"index.js"}`,
   );
   await put(
-    "dynast.ts",
-    `import { sh } from "dynast"; export default async () => (await sh("echo 本物")).out`,
+    "dynast.config.ts",
+    `import { sh } from "dynast"; export default async () => (await sh("echo right")).out`,
   );
-  expect((await dynast(["run", "x"])).out).toBe("本物\n");
+  expect((await dynast(["run", "x"])).out).toBe("right\n");
 });
 
-test("dynast.ts がなければ、知らせてからエージェントに頼む", async () => {
-  await put("agent", `#!/bin/sh\necho "答え:$1"`);
-  const { out, err, code } = await dynast(["run", "直して"]);
-  expect({ out, code }).toEqual({ out: "答え:直して\n", code: 0 });
-  expect(err).toContain("dynast.ts がない");
+test("without a graph file, it says so and asks an agent", async () => {
+  await put("agent", `#!/bin/sh\necho "answer:$1"`);
+  const { out, err, code } = await dynast(["run", "fix"]);
+  expect({ out, code }).toEqual({ out: "answer:fix\n", code: 0 });
+  expect(err).toContain("No dynast.config.ts found");
 });
 
-test("agent は、答えを標準出力に、経過を標準エラー出力に出す", async () => {
-  await put("agent", `#!/bin/sh\necho 経過 >&2\necho "$1"\necho "$2"`);
-  const { out, err, code } = await dynast(["agent", "空白 と\n改行"], {
+test("agent prints the answer to stdout and progress to stderr", async () => {
+  await put("agent", `#!/bin/sh\necho progress >&2\necho "$1"\necho "$2"`);
+  const { out, err, code } = await dynast(["agent", "a space\nand a newline"], {
     agent: `${join(dir, "agent")}  --flag`,
   });
-  expect({ out, code }).toEqual({ out: "--flag\n空白 と\n改行\n", code: 0 });
-  expect(err).toContain("経過");
+  expect({ out, code }).toEqual({
+    out: "--flag\na space\nand a newline\n",
+    code: 0,
+  });
+  expect(err).toContain("progress");
 });
 
-test("エージェントが失敗したら、出力の終わりを理由にして 1 で終わる", async () => {
-  await put("agent", `#!/bin/sh\necho サインインが要る\nexit 3`);
+test("a failing agent exits 1 with the tail of its output", async () => {
+  await put("agent", `#!/bin/sh\necho sign in first\nexit 3`);
   const { out, err, code } = await dynast(["agent", "x"]);
   expect({ out, code }).toEqual({ out: "", code: 1 });
-  expect(err).toMatch(/3 で終わった\nサインインが要る/);
+  expect(err).toMatch(/exited with 3\nsign in first/);
 });
 
-test("エージェントのコマンドがなければ 1 で終わる", async () => {
+test("a missing agent command exits 1", async () => {
   const { err, code } = await dynast(["agent", "x"]);
   expect(code).toBe(1);
   expect(err).toContain(join(dir, "agent"));
 });
 
-test("sh は失敗しても投げず、両方の出力を順に集める", async () => {
+test("sh does not throw on failure and collects both outputs in order", async () => {
   await put(
-    "dynast.ts",
+    "dynast.config.ts",
     `import { sh } from "dynast"; export default async () => JSON.stringify(await sh("echo a; echo b >&2; echo c; exit 2"))`,
   );
   const { out, code } = await dynast(["run", "x"]);
@@ -151,54 +154,52 @@ test("sh は失敗しても投げず、両方の出力を順に集める", async
 const loop = `
 import { agent, sh } from "dynast";
 export default async function fix(request: string) {
-  await agent("頼まれたことをやる", request);
+  await agent("work", request);
   for (let i = 0; ; i++) {
     const test = await sh("test $(wc -l < log) -ge 3");
     if (test.ok) return;
-    if (i === LIMIT) throw new Error("直してもテストが通らない");
-    await agent("テストを直す", "直して");
+    if (i === LIMIT) throw new Error("tests still fail");
+    await agent("fix the tests", "fix");
   }
 }`;
 
-test("テストが通るまでエージェントに直させる", async () => {
+test("the agent fixes until the tests pass", async () => {
   await put("agent", `#!/bin/sh\necho "$1" >> log`);
-  await put("dynast.ts", loop.replace("LIMIT", "3"));
-  expect((await dynast(["run", "作って"])).code).toBe(0);
-  expect(readFileSync(join(dir, "log"), "utf8")).toBe(
-    "作って\n直して\n直して\n",
-  );
+  await put("dynast.config.ts", loop.replace("LIMIT", "3"));
+  expect((await dynast(["run", "build"])).code).toBe(0);
+  expect(readFileSync(join(dir, "log"), "utf8")).toBe("build\nfix\nfix\n");
 });
 
-test("グラフが投げたら、理由だけを出して 1 で終わる", async () => {
+test("a graph that throws exits 1 with only the reason", async () => {
   await put("agent", `#!/bin/sh\necho "$1" >> log`);
-  await put("dynast.ts", loop.replace("LIMIT", "1"));
-  const { err, code } = await dynast(["run", "作って"]);
+  await put("dynast.config.ts", loop.replace("LIMIT", "1"));
+  const { err, code } = await dynast(["run", "build"]);
   expect(code).toBe(1);
-  expect(err).toEndWith("\n直してもテストが通らない\n");
+  expect(err).toEndWith("\ntests still fail\n");
 });
 
 test.each([
-  [["q"], "はい\n", 0],
+  [["q"], "Yes\n", 0],
   [["q"], "2\n", 1],
   [["q", "a", "b"], "a\n", 0],
   [["q", "a", "b"], "\n0\n3\nxxx\nb\n", 1],
-])("ask %p に %p と答える", async (args, stdin, code) => {
+])("ask %p answered with %p", async (args, stdin, code) => {
   expect((await dynast(["ask", ...args], { stdin })).code).toBe(code);
 });
 
-test("標準入力が閉じていたら、聞き直さずに失敗する", async () => {
+test("closed stdin fails instead of asking again", async () => {
   const { err, code } = await dynast(["ask", "q"]);
   expect(code).toBe(1);
-  expect(err).toContain("標準入力が閉じている");
+  expect(err).toContain("stdin is closed");
 });
 
-test("同時に聞いても 1 つずつ答えられ、ほかの経過は質問の後に出る", async () => {
+test("parallel questions come one at a time, and other progress waits", async () => {
   await put(
-    "dynast.ts",
+    "dynast.config.ts",
     `import { ask, step } from "dynast";
 export default async () => {
   const answers = Promise.all([ask("q1", ["a", "b"]), ask("q2", ["a", "b"])]);
-  await step("ほかの手順", () => {});
+  await step("another step", () => {});
   return (await answers).join();
 }`,
   );
@@ -208,7 +209,7 @@ export default async () => {
 });
 
 test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
-  "%s で止めると、エージェントの子も止まる",
+  "%s also stops the children of an agent",
   async (signal) => {
     await put(
       "agent",
@@ -228,13 +229,13 @@ test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
   10_000,
 );
 
-test("同時に動かした片方が失敗したら、残りも止まる", async () => {
+test("when one parallel step fails, the rest stop", async () => {
   await put(
-    "dynast.ts",
+    "dynast.config.ts",
     `import { sh } from "dynast";
 export default () => Promise.all([
   sh("echo $$ > pid; exec sleep 60"),
-  (async () => { while (!(await sh("test -s pid")).ok); throw new Error("だめ"); })(),
+  (async () => { while (!(await sh("test -s pid")).ok); throw new Error("gave up"); })(),
 ]);`,
   );
   expect((await dynast(["run", "x"])).code).toBe(1);

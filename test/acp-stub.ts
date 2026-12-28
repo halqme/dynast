@@ -24,16 +24,16 @@ agent({ name: "stub" })
       });
     if (word === "refuse") return { stopReason: "refusal" };
     if (word === "crash") {
-      console.error("壊れた理由");
+      console.error("why it broke");
       process.exit(7);
     }
-    await say("これから使う。");
+    await say("About to use it.");
     await client.notify(methods.client.session.update, {
       sessionId: "s",
       update: {
         sessionUpdate: "tool_call",
         toolCallId: "t",
-        title: `道具${name}`,
+        title: `tool${name}`,
       },
     });
     if (word === "permit" || word === "elsewhere") {
@@ -43,8 +43,8 @@ agent({ name: "stub" })
           sessionId: "s",
           toolCall: { toolCallId: "t" },
           options: [
-            { optionId: "ok", name: "許す", kind: "allow_once" },
-            { optionId: "no", name: "断る", kind: "reject_once" },
+            { optionId: "ok", name: "Allow", kind: "allow_once" },
+            { optionId: "no", name: "Deny", kind: "reject_once" },
           ],
         },
         word === "elsewhere"
@@ -55,8 +55,8 @@ agent({ name: "stub" })
         outcome.outcome === "selected" ? outcome.optionId : outcome.outcome,
       );
     } else {
-      await say("終わ");
-      await say("った");
+      await say("fini");
+      await say("shed");
     }
     return { stopReason: "end_turn" };
   })

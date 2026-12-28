@@ -67,7 +67,7 @@ function killTrees(roots: Iterable<number>): void {
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
       if (code !== "ESRCH")
-        showProgress(`プロセス ${pid} を止められない: ${code}
+        showProgress(`Cannot stop process ${pid}: ${code}
 `);
     }
     children.get(pid)?.forEach(visit);

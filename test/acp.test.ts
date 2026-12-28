@@ -45,28 +45,31 @@ async function dynast(
   return { out, err, code };
 }
 
-test("最後に道具を使った後の文章だけを答えにし、経過は標準エラー出力に出す", async () => {
+test("the answer is the text after the last tool call, and progress goes to stderr", async () => {
   const { out, err, code } = await dynast(["agent", "work"]);
-  expect({ out, code }).toEqual({ out: "終わった\n", code: 0 });
-  expect(err).toContain("これから使う。\n  ・道具\n終わった");
+  expect({ out, code }).toEqual({ out: "finished\n", code: 0 });
+  expect(err).toContain("About to use it.\n  ・tool\nfinished");
 });
 
 test.each([
-  ["許す", "ok\n"],
+  ["Allow", "ok\n"],
   ["2", "no\n"],
-])("許可を求められたら人間に聞き、%s を伝える", async (answer, out) => {
-  const result = await dynast(["agent", "permit"], [answer]);
-  expect(result.out).toBe(out);
-  expect(result.err).toContain("許可する？ 道具");
-});
+])(
+  "a permission request goes to a person, who answers %s",
+  async (answer, out) => {
+    const result = await dynast(["agent", "permit"], [answer]);
+    expect(result.out).toBe(out);
+    expect(result.err).toContain("Allow? tool");
+  },
+);
 
-test("ほかで許可が決まったら質問を引っ込め、次の質問には答えられる", async () => {
+test("a permission settled elsewhere withdraws the question, and the next one still works", async () => {
   const dir = mkdtempSync(join(tmpdir(), "dynast-"));
   try {
     await Bun.write(
-      join(dir, "dynast.ts"),
+      join(dir, "dynast.config.ts"),
       `import { agent, ask } from "dynast";
-export default async () => (await agent("a", "elsewhere")) + (await ask("次", ["x", "y"]));`,
+export default async () => (await agent("a", "elsewhere")) + (await ask("next", ["x", "y"]));`,
     );
     const { out, code } = await dynast(
       ["run", "x"],
@@ -80,17 +83,17 @@ export default async () => (await agent("a", "elsewhere")) + (await ask("次", [
   }
 });
 
-test("同時に許可を求められても、1 つずつ聞いて正しい相手に答える", async () => {
+test("parallel permission requests are asked one at a time and answered to the right agent", async () => {
   const dir = mkdtempSync(join(tmpdir(), "dynast-"));
   try {
     await Bun.write(
-      join(dir, "dynast.ts"),
+      join(dir, "dynast.config.ts"),
       `import { agent } from "dynast";
 export default async () =>
   JSON.stringify(await Promise.all(["A", "B"].map(async (n) => [n, await agent(n, "permit " + n)])));`,
     );
     const { out, err } = await dynast(["run", "x"], ["1", "2"], undefined, dir);
-    const [first] = err.match(/許可する？ 道具[AB]/) ?? [];
+    const [first] = err.match(/Allow\? tool[AB]/) ?? [];
     const got = Object.fromEntries(JSON.parse(out));
     expect(got).toEqual(
       first?.endsWith("A") ? { A: "ok", B: "no" } : { A: "no", B: "ok" },
@@ -102,10 +105,10 @@ export default async () =>
 
 test.each([
   ["refuse", `acp:${stub}`, "refusal"],
-  ["crash", `acp:${stub}`, "壊れた理由"],
+  ["crash", `acp:${stub}`, "why it broke"],
   ["work", "acp:no-such-agent", "no-such-agent"],
 ])(
-  "%s: 最後まで進まなければ、理由を出して 1 で終わる",
+  "%s: an unfinished turn exits 1 with the reason",
   async (request, launch, reason) => {
     const { out, err, code } = await dynast(["agent", request], [], launch);
     expect({ out, code }).toEqual({ out: "", code: 1 });

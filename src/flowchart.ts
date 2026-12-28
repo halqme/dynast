@@ -30,7 +30,7 @@ export function drawFlowchart(edges: Edge[]): string {
   }
 
   const lines = [...arrows.values()].map(({ from, to, nth, answers }) => {
-    const label = [joinAnswers([...answers]), nth > 1 ? `(${nth} 回目)` : ""]
+    const label = [joinAnswers([...answers]), nth > 1 ? `(visit ${nth})` : ""]
       .filter(Boolean)
       .join(" ");
     const arrow = label ? `-- "${escape(label)}" -->` : "-->";

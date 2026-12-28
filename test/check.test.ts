@@ -16,7 +16,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 async function check(body: string, args: string[] = []) {
   await Bun.write(
-    join(dir, "dynast.ts"),
+    join(dir, "dynast.config.ts"),
     `import { agent, ask, sh, step } from "dynast";\n${body}`,
   );
   const { stdout, stderr, exitCode } = Bun.spawnSync(
@@ -47,136 +47,136 @@ function arrows(diagram: string) {
     .sort();
 }
 
-test("入口、ループ、回数の上限、終わりが図に出る", async () => {
+test("the chart shows entries, loops, retry limits, and ends", async () => {
   const { arrows, err, code } = await check(`
-export default async function fix(request: string) { await agent("やる", request); await pass(); }
+export default async function fix(request: string) { await agent("work", request); await pass(); }
 export async function review(pr: string) {
   await pass();
-  if (await ask("push？", ["はい", "いいえ"]) === "はい") await sh("git push");
+  if (await ask("Push?", ["Yes", "No"]) === "Yes") await sh("git push");
 }
 async function pass() {
   for (let i = 0; ; i++) {
     if ((await sh("bun test")).ok) return;
-    if (i === 3) throw new Error("だめ");
-    await agent("直す", "");
+    if (i === 3) throw new Error("gave up");
+    await agent("fix it", "");
   }
 }`);
   expect(arrows).toEqual(
     [
-      "fix (既定) -[]-> やる",
-      "やる -[]-> bun test",
+      "fix (default) -[]-> work",
+      "work -[]-> bun test",
       "review -[]-> bun test",
-      "bun test -[ok: true]-> 終わり",
-      "bun test -[ok: true]-> push？",
-      "bun test -[ok: false]-> 直す",
-      "bun test -[ok: false (4 回目)]-> 止まる: だめ",
-      "直す -[]-> bun test",
-      "push？ -[はい]-> git push",
-      "push？ -[いいえ]-> 終わり",
-      "git push -[ok: true / false]-> 終わり",
+      "bun test -[ok: true]-> End",
+      "bun test -[ok: true]-> Push?",
+      "bun test -[ok: false]-> fix it",
+      "bun test -[ok: false (visit 4)]-> Stops: gave up",
+      "fix it -[]-> bun test",
+      "Push? -[Yes]-> git push",
+      "Push? -[No]-> End",
+      "git push -[ok: true / false]-> End",
     ].sort(),
   );
   expect({ err, code }).toEqual({ err: "", code: 0 });
 });
 
-test("同時に進む手順は、分かれてから合流する", async () => {
+test("parallel steps fork and join", async () => {
   const { arrows } = await check(`
 export default async () => {
-  await agent("前", "");
-  await Promise.all([agent("左", ""), agent("右", "")]);
-  await agent("後", "");
+  await agent("before", "");
+  await Promise.all([agent("left", ""), agent("right", "")]);
+  await agent("after", "");
 };`);
   expect(arrows).toEqual(
     [
-      "default (既定) -[]-> 前",
-      "前 -[]-> 左",
-      "前 -[]-> 右",
-      "左 -[]-> 後",
-      "右 -[]-> 後",
-      "後 -[]-> 終わり",
+      "default (default) -[]-> before",
+      "before -[]-> left",
+      "before -[]-> right",
+      "left -[]-> after",
+      "right -[]-> after",
+      "after -[]-> End",
     ].sort(),
   );
 });
 
-test("step に渡した例で分かれ道をたどる", async () => {
+test("examples passed to step lead down each branch", async () => {
   const { arrows } = await check(`
 export default async () => {
-  const size = await step("測る", () => 1, [1, 100]);
-  if (size > 10) await agent("分ける", "");
+  const size = await step("measure", () => 1, [1, 100]);
+  if (size > 10) await agent("split", "");
 };`);
-  expect(arrows).toContain("測る -[100]-> 分ける");
-  expect(arrows).toContain("測る -[1]-> 終わり");
+  expect(arrows).toContain("measure -[100]-> split");
+  expect(arrows).toContain("measure -[1]-> End");
 });
 
-test("step の中身は動かさず、グラフの出力も図に混ぜない", async () => {
+test("step bodies do not run, and graph output stays out of the chart", async () => {
   const { out, code } = await check(`
 export default async () => {
-  console.log("混ざる");
+  console.log("leaked");
   await sh("touch made");
-  await step("書く", () => Bun.write("made", ""));
+  await step("write", () => Bun.write("made", ""));
 };`);
   expect(code).toBe(0);
-  expect(out).not.toContain("混ざる");
+  expect(out).not.toContain("leaked");
   expect(existsSync(join(dir, "made"))).toBe(false);
 });
 
 test.each([
   [
-    "分かれ道の先で落ちる",
+    "crashes down a branch",
     `export default async () => { if (!(await sh("a")).ok) (undefined as any).x(); }`,
     "TypeError",
   ],
   [
-    "終わらない",
+    "never ends",
     `export default async () => { while (true) await sh("a"); }`,
-    "終わりに着く道がない",
+    "No path reaches the end",
   ],
   [
-    "step の外で待つ",
+    "waits outside step",
     `export default async () => { await sh("a"); await Bun.sleep(5); }`,
-    "「a」の後で、step の外の何かを待っている",
+    'Waits for something outside step after "a"',
   ],
   [
-    "時刻で変わる",
+    "depends on the time",
     `export default async () => { if (new Date().getFullYear() > 2030) await sh("a"); }`,
-    "時刻や乱数で手順が変わる",
+    "change with the time or random numbers",
   ],
   [
-    "乱数で変わる",
+    "depends on random numbers",
     `export default async () => { await sh(Math.random() > 0.5 ? "a" : "b"); }`,
-    "時刻や乱数で手順が変わる",
+    "change with the time or random numbers",
   ],
-  ["グラフがない", `export const x = 1;`, "グラフが 1 つもない"],
-])("%s グラフは 1 で終わる", async (_, body, reason) => {
+  ["exports nothing", `export const x = 1;`, "No graphs are exported"],
+])("a graph that %s exits 1", async (_, body, reason) => {
   const { err, code } = await check(body);
   expect(err).toContain(reason);
   expect(code).toBe(1);
 });
 
-test("答えによって終わらないループは注意だけにする", async () => {
+test("a loop that only some answers keep going is a note", async () => {
   const { err, code } = await check(
-    `export default async () => { while (await ask("よい？", ["はい", "いいえ"]) !== "はい") await agent("直す", ""); }`,
+    `export default async () => { while (await ask("Good?", ["Yes", "No"]) !== "Yes") await agent("fix it", ""); }`,
   );
   expect(code).toBe(0);
   expect(err).toBe(
-    "注意: default (既定): 終わらない道がある: よい？ (いいえ) → 直す → …\n",
+    "note: default (default): A path may never end: Good? (No) → fix it → …\n",
   );
 });
 
-test("await を忘れた手順を注意する", async () => {
+test("a step without await is a note", async () => {
   const { err, code } = await check(`export default async () => { sh("a"); }`);
   expect(code).toBe(0);
-  expect(err).toContain("「a」の結果を待たずに終わる");
+  expect(err).toContain('Ends without waiting for "a"');
 });
 
-test("図を壊す文字を逃がす", async () => {
+test("characters that would break the chart are escaped", async () => {
   const { out } = await check(
     `export default async () => { await sh('echo "[<a>]"\\nls'); }`,
   );
   expect(out).toContain(`["echo #34;[#60;a#62;]#34;<br/>ls"]`);
 });
 
-test("ファイルを名指しできる", async () => {
+test("files can be named", async () => {
   await Bun.write(
     join(dir, "other.ts"),
     `import { sh } from "dynast"; export async function other() { await sh("b"); }`,
@@ -186,11 +186,26 @@ test("ファイルを名指しできる", async () => {
     ["other.ts"],
   );
   expect(code).toBe(0);
-  expect(arrows).toEqual(["b -[ok: true / false]-> 終わり", "other -[]-> b"]);
+  expect(arrows).toEqual(["b -[ok: true / false]-> End", "other -[]-> b"]);
 });
 
-test("ないファイルを名指しされたら 1 で終わる", async () => {
+test("a missing file exits 1", async () => {
   const { err, code } = await check("", ["none.ts"]);
   expect(code).toBe(1);
-  expect(err).toContain("none.ts がない");
+  expect(err).toContain("none.ts does not exist");
+});
+
+test("the example graph in the skill passes check", async () => {
+  const skill = Bun.spawnSync([...program, "skill"]).stdout.toString();
+  const example = skill.match(/```ts\n(import .*? from "dynast";.*?)```/s)?.[1];
+  await Bun.write(join(dir, "example.ts"), example!);
+  const { err, code } = await check("", ["example.ts"]);
+  expect({ err, code }).toEqual({ err: "", code: 0 });
+});
+
+test("the skill lists every part", async () => {
+  const skill = Bun.spawnSync([...program, "skill"]).stdout.toString();
+  for (const part of ["step", "agent", "sh", "ask", "cli", "acp"]) {
+    expect(skill).toContain(`export function ${part}`);
+  }
 });

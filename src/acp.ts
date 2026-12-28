@@ -66,7 +66,7 @@ export async function connect(
           titles.get(toolCall.toolCallId) ??
           toolCall.toolCallId;
         const chosen = await question(
-          `許可する？ ${title}`,
+          `Allow? ${title}`,
           options.map((option) => option.name),
           signal,
         );
@@ -104,7 +104,7 @@ export async function connect(
       },
     );
     if (stopReason !== "end_turn")
-      throw new Error(`${name} が途中で止まった: ${stopReason}`);
+      throw new Error(`${name} stopped early: ${stopReason}`);
     return answer.trim();
   } catch (error) {
     killAgent();

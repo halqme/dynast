@@ -3,20 +3,26 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { check, type Graph } from "./check.ts";
 import * as dynast from "./index.ts";
+import parts from "./index.ts" with { type: "text" };
 import { killAllTrees } from "./process.ts";
+import guide from "./skill.md" with { type: "text" };
 
-const usage = `使い方:
-  dynast run "依頼"              既定のグラフを動かす
-  dynast run <名前> [引数…]      名前を付けたグラフを動かす
-  dynast agent "依頼"            エージェントに 1 回だけ頼む
-  dynast ask "質問" [答え…]      人間に聞く。最初の答えなら 0、ほかの答えなら 1 で終わる
-  dynast check [ファイル…]       手順を動かさずに道をたどり、図と間違いを出す`;
+const GRAPH_FILE = "dynast.config.ts";
+
+const usage = `Usage:
+  dynast run "request"           Run the default graph
+  dynast run <name> [args...]    Run a named graph
+  dynast agent "request"         Ask an agent once, without a graph
+  dynast ask "question" [answers...]
+                                 Ask a person. Exits 0 for the first answer, 1 for any other
+  dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
+  dynast skill                   Print a guide to writing graphs, as a skill for agents`;
 
 class UserFacingError extends Error {}
 
 function findGraphFile(): string | undefined {
   for (let dir = process.cwd(); ; dir = dirname(dir)) {
-    const file = join(dir, "dynast.ts");
+    const file = join(dir, GRAPH_FILE);
     if (existsSync(file)) return file;
     if (dir === dirname(dir)) return undefined;
   }
@@ -54,21 +60,21 @@ function choose(
     if (usual && rest.length === 0) return [usual, words];
   }
   const names = [...graphs].map(([name, graph]) =>
-    name === "default" ? `  ${graph.name || "default"} (既定)` : `  ${name}`,
+    name === "default" ? `  ${graph.name || "default"} (default)` : `  ${name}`,
   );
   const problem =
     first === undefined
-      ? "依頼かグラフの名前が要る"
+      ? "Give a request or the name of a graph"
       : usual
-        ? `「${first}」というグラフはない。依頼なら全体を引用符で囲む`
-        : `「${first}」というグラフはなく、既定のグラフもない`;
+        ? `There is no graph named "${first}". Put quotes around a whole request`
+        : `There is no graph named "${first}", and no default graph`;
   throw new UserFacingError(
-    `${problem}\nグラフ:\n${names.join("\n") || "  なし"}`,
+    `${problem}\nGraphs:\n${names.join("\n") || "  none"}`,
   );
 }
 
 async function askAgent(request: string) {
-  const answer = await dynast.agent("エージェントに頼む", request);
+  const answer = await dynast.agent("Ask the agent", request);
   const alreadyOnScreen = process.stdout.isTTY && process.stderr.isTTY;
   if (!alreadyOnScreen) await Bun.write(Bun.stdout, `${answer}\n`);
 }
@@ -79,10 +85,10 @@ async function run(words: string[]) {
     const [request] = words;
     if (request === undefined || words.length > 1) {
       throw new UserFacingError(
-        "dynast.ts がないので、グラフの名前は使えない。依頼は引用符で囲む",
+        `Without ${GRAPH_FILE} there are no graphs to name. Put quotes around a request`,
       );
     }
-    console.error("dynast.ts がないので、エージェントに 1 回だけ頼む");
+    console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
     return askAgent(request);
   }
   const [graph, args] = choose(await loadGraphs(file), words);
@@ -98,15 +104,15 @@ async function checkFiles(files: string[]): Promise<number> {
       : found
         ? [found]
         : [];
-  if (targets.length === 0) throw new UserFacingError("dynast.ts がない");
+  if (targets.length === 0) throw new UserFacingError(`No ${GRAPH_FILE} found`);
   let failed = false;
   for (const file of targets) {
-    if (!existsSync(file)) throw new UserFacingError(`${file} がない`);
+    if (!existsSync(file)) throw new UserFacingError(`${file} does not exist`);
     const { diagram, errors, notes } = await check(await loadGraphs(file));
     if (targets.length > 1) console.log(`%% ${file}`);
     console.log(diagram);
-    for (const note of notes) console.error(`注意: ${note}`);
-    for (const error of errors) console.error(`間違い: ${error}`);
+    for (const note of notes) console.error(`note: ${note}`);
+    for (const error of errors) console.error(`error: ${error}`);
     failed ||= errors.length > 0;
   }
   return failed ? 1 : 0;
@@ -123,10 +129,14 @@ async function main([command, ...words]: string[]): Promise<number> {
     return 0;
   }
   if (command === "ask" && first !== undefined) {
-    const choices = rest.length > 0 ? rest : ["はい", "いいえ"];
+    const choices = rest.length > 0 ? rest : ["Yes", "No"];
     return (await dynast.ask(first, choices)) === choices[0] ? 0 : 1;
   }
   if (command === "check") return checkFiles(words);
+  if (command === "skill") {
+    console.log(`${guide}\n\`\`\`ts\n${parts}\`\`\``);
+    return 0;
+  }
   if (command === "help" || command === "--help" || command === "-h") {
     console.log(usage);
     return 0;

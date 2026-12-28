@@ -38,7 +38,7 @@ async function read<T extends string>(
   const cancelled = Promise.withResolvers<undefined>();
   const cancel = () => cancelled.resolve(undefined);
   signal?.addEventListener("abort", cancel);
-  // 読み取り口は使い回す。質問のたびに閉じると、先に届いた行を失う。
+  // Reuse one reader. Closing it after each question loses lines that have already arrived.
   lines ??= createInterface({ input: process.stdin })[Symbol.asyncIterator]();
   heldProgress = [];
   try {
@@ -48,12 +48,14 @@ async function read<T extends string>(
       unclaimedLine ??= lines.next();
       const line = await Promise.race([unclaimedLine, cancelled.promise]);
       if (line === undefined) {
-        process.stderr.write("(ほかで答えが決まった)\n");
+        process.stderr.write("(answered elsewhere)\n");
         return undefined;
       }
       unclaimedLine = undefined;
       if (line.done)
-        throw new Error(`答えを読めない。標準入力が閉じている: ${text}`);
+        throw new Error(
+          `Cannot read an answer because stdin is closed: ${text}`,
+        );
       const input = line.value.trim();
       const found =
         choices.find((choice) => choice === input) ??

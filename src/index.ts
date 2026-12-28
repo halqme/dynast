@@ -3,16 +3,16 @@ import { streamAndCollect } from "./process.ts";
 import { runStep } from "./step.ts";
 import { question, showProgress } from "./terminal.ts";
 
-/** エージェントの起動方法。依頼を受け取って答えを返す。失敗したら例外を投げる。 */
+/** Starts an agent. Takes a request and returns the answer. Throws on failure. */
 export type Launch = (ask: string) => Promise<string>;
 
 /**
- * 関数を動かし、結果を返す。図の箱 1 つになる。
+ * Runs a function and returns its result. Becomes one box in the chart.
  *
- * 外に影響することや、時刻のように変わるものは `run` の中に書く。
- * `name` に毎回変わる文字を入れない。名前が同じなら、図でも同じ箱になる。
+ * Put outside effects and changing values, such as the time, inside `run`.
+ * Keep `name` constant. Steps with the same name share a box.
  *
- * @param cases 結果の例。図を作るときに、分かれ道をたどるのに使う。
+ * @param cases Example results. `dynast check` uses them to follow each branch.
  */
 export function step<T>(
   name: string,
@@ -26,7 +26,7 @@ export function step<T>(
   return runStep(name, announced, cases);
 }
 
-/** エージェントに頼み、答えを返す。失敗したら例外を投げる。 */
+/** Asks an agent and returns its answer. Throws on failure. */
 export function agent(
   name: string,
   ask: string,
@@ -36,8 +36,8 @@ export function agent(
 }
 
 /**
- * `sh -c` でコマンドを動かす。失敗しても例外は投げず、`ok` で知らせる。
- * `out` は標準出力と標準エラー出力を合わせたもので、末尾の改行は除く。
+ * Runs a command with `sh -c`. Reports failure in `ok` instead of throwing.
+ * `out` holds stdout and stderr together, without trailing newlines.
  */
 export function sh(command: string): Promise<{ ok: boolean; out: string }> {
   return step(command, async () => {
@@ -53,7 +53,7 @@ export function sh(command: string): Promise<{ ok: boolean; out: string }> {
   ]);
 }
 
-/** 人間に聞き、選ばれた答えを返す。答えか番号以外が入力されたら聞き直す。 */
+/** Asks a person and returns the chosen answer. Accepts an answer or its number, and asks again otherwise. */
 export function ask<const T extends string>(
   text: string,
   choices: T[],
@@ -62,8 +62,8 @@ export function ask<const T extends string>(
 }
 
 /**
- * コマンドの最後の引数に依頼を付けて動かし、標準出力を答えにする。
- * `command` は空白で区切るだけなので、引用符が要るときは `Launch` を自分で書く。
+ * Runs a command with the request as its last argument. Its stdout is the answer.
+ * `command` is split on spaces only. Write your own `Launch` when it needs quoting.
  */
 export function cli(command: string): Launch {
   return async (request) => {
@@ -73,7 +73,7 @@ export function cli(command: string): Launch {
     ]);
     if (!ok) {
       throw new Error(
-        `${command} が ${code} で終わった\n${all.trimEnd().slice(-2000)}`,
+        `${command} exited with ${code}\n${all.trimEnd().slice(-2000)}`,
       );
     }
     return stdout;
@@ -81,8 +81,8 @@ export function cli(command: string): Launch {
 }
 
 /**
- * ACP を話すコマンドに依頼する。許可を求められたら人間に聞く。
- * 最後に道具を使った後の文章を答えにする。`command` は空白で区切るだけである。
+ * Sends the request to a command that speaks ACP. Asks a person when the agent needs permission.
+ * The answer is the text after the last tool call. `command` is split on spaces only.
  */
 export function acp(command: string): Launch {
   return (request) => connect(command.trim().split(/\s+/), request);
@@ -94,6 +94,6 @@ function defaultLaunch(): Launch {
   if (command) return cli(command);
   if (Bun.which("claude-agent-acp")) return acp("claude-agent-acp");
   throw new Error(
-    "claude-agent-acp が要る。`npm install -g @agentclientprotocol/claude-agent-acp` で入れるか、使うエージェントを DYNAST_AGENT に書く",
+    "claude-agent-acp is missing. Install it with `npm install -g @agentclientprotocol/claude-agent-acp`, or name another agent in DYNAST_AGENT",
   );
 }

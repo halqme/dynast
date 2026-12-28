@@ -35,11 +35,11 @@ export async function check(graphs: Map<string, Graph>) {
   const edges: Edge[] = [];
   const errors = new Set<string>();
   const notes = new Set<string>();
-  if (graphs.size === 0) errors.add("グラフが 1 つもない");
+  if (graphs.size === 0) errors.add("No graphs are exported");
   for (const [exported, graph] of graphs) {
     if (exported !== "default" && graph === usual) continue;
     const name =
-      graph === usual ? `${graph.name || "default"} (既定)` : exported;
+      graph === usual ? `${graph.name || "default"} (default)` : exported;
     const explored = await explore(graph, name);
     edges.push(...explored.edges);
     for (const error of explored.errors) errors.add(`${name}: ${error}`);
@@ -84,16 +84,16 @@ async function explore(graph: Graph, name: string) {
     if (ending.kind === "done") {
       finished = true;
       for (const from of trace.last)
-        addEdge(edges, name, from, { kind: "end", label: "終わり" });
+        addEdge(edges, name, from, { kind: "end", label: "End" });
       for (const step of ending.unawaited)
-        notes.add(`「${step}」の結果を待たずに終わる`);
+        notes.add(`Ends without waiting for "${step}"`);
     } else if (ending.kind === "stopped") {
-      const to: FlowNode = { kind: "end", label: `止まる: ${ending.reason}` };
+      const to: FlowNode = { kind: "end", label: `Stops: ${ending.reason}` };
       for (const from of trace.last) addEdge(edges, name, from, to);
     } else if (ending.kind === "broken") {
       errors.add(ending.error);
     } else if (ending.kind === "endless") {
-      notes.add(`終わらない道がある: ${describeLoop(trace.visits)}`);
+      notes.add(`A path may never end: ${describeLoop(trace.visits)}`);
     }
   };
 
@@ -108,16 +108,18 @@ async function explore(graph: Graph, name: string) {
     if (trace.ending.kind === "waiting") {
       const before = trace.visits.at(-1);
       errors.add(
-        `${before ? `「${before.name}」の後` : "最初"}で、step の外の何かを待っている`,
+        `Waits for something outside step ${before ? `after "${before.name}"` : "at the start"}`,
       );
       break;
     }
     if (outline(trace) !== outline(other)) {
-      errors.add("時刻や乱数で手順が変わる。step の中で使う");
+      errors.add(
+        "The steps change with the time or random numbers. Use those inside step",
+      );
       break;
     }
   }
-  if (!finished && errors.size === 0) errors.add("終わりに着く道がない");
+  if (!finished && errors.size === 0) errors.add("No path reaches the end");
   return { edges: edges.values(), errors, notes };
 }
 
@@ -178,7 +180,7 @@ async function rehearse(
   const restore = enter(world);
   try {
     rehearseWith(perform, async () =>
-      graph(...Array(graph.length).fill("引数")),
+      graph(...Array(graph.length).fill("argument")),
     ).then(
       () =>
         (ending ??= {
