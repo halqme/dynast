@@ -1,0 +1,29 @@
+{
+  "name": "dynast",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A thin runtime for running graphs of agents, written in TypeScript",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "bun run build:types && bun run build:bin",
+    "build:bin": "bun compile --aot-allow-code-from-disk --outfile=dist/dynast src/main.ts",
+    "build:types": "tsc --ignoreConfig --declaration --emitDeclarationOnly --target esnext --module preserve --strict --skipLibCheck --allowImportingTsExtensions --types bun --outDir dist src/index.ts",
+    "check": "bun lint && bun fmt --check . && tsc && bun test",
+    "format": "bun fmt --write .",
+    "lint": "bun lint",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.16.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
+  }
+}
