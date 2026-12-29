@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { chooseAgent, GRAPH_FILE, LOCAL_FILE, useAgents } from "./agents.ts";
+import { chooseAcpAgent, GRAPH_FILE, LOCAL_FILE, useAgents } from "./agents.ts";
 import { ANSWER_COMMAND, serveAnswer } from "./answer.ts";
 import { check, type Graph, route } from "./check.ts";
 import { commandHelp, overview } from "./help.ts";
@@ -9,7 +9,7 @@ import * as dynast from "./index.ts";
 import { logEvent, logFailure, openSession } from "./log.ts";
 import { killAllTrees } from "./process.ts";
 import { abandonSteps, setDetail } from "./progress.ts";
-import { logChangedRefs } from "./ref.ts";
+import { runAndLogGraph, subgraphName } from "./step.ts";
 import { skillList, skills } from "./skills.ts";
 import { showOutcome } from "./terminal.ts";
 
@@ -48,20 +48,10 @@ async function loadGraphs(file: string, { moveThere = true } = {}) {
   return graphs;
 }
 
-async function runGraph(name: string, graph: Graph, args: string[]) {
-  logEvent({ event: "graph start", graph: name, args });
-  const start = performance.now();
-  const ms = () => Math.round(performance.now() - start);
-  try {
-    const result = await graph(...args);
-    logChangedRefs("graph end");
-    logEvent({ event: "graph end", graph: name, ok: true, ms: ms() });
-    return result;
-  } catch (error) {
-    logChangedRefs("graph end");
-    logEvent({ event: "graph end", graph: name, ok: false, ms: ms() });
-    throw error;
-  }
+function runGraph(name: string, graph: Graph, args: string[]) {
+  const logsItself = subgraphName(graph) !== undefined;
+  if (logsItself) return graph(...args);
+  return runAndLogGraph(name, args, () => graph(...args));
 }
 
 function graphName(exported: string, graph: Graph): string {
@@ -109,7 +99,7 @@ function canCompose(): boolean {
 }
 
 async function composeForAgent() {
-  chooseAgent();
+  chooseAcpAgent();
   const { compose } = await import("./composer.ts");
   const composed = await compose([{ label: "an agent" }]);
   if (composed?.kind !== "send") return quit();
@@ -178,7 +168,7 @@ async function writeAndRun(first: Next["mode"]): Promise<never> {
           start: (request) => askAgent(request),
         },
       ];
-  let chatAgent = first === "chat" || !file ? chooseAgent() : undefined;
+  let chatAgent = first === "chat" || !file ? chooseAcpAgent() : undefined;
   if (!file && first === "write")
     console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
   const [{ compose }, { chat }, { openSession }] = await Promise.all([
@@ -193,7 +183,7 @@ async function writeAndRun(first: Next["mode"]): Promise<never> {
   while (true) {
     if (next.mode === "chat") {
       try {
-        chatAgent ??= chooseAgent();
+        chatAgent ??= chooseAcpAgent();
       } catch (error) {
         console.error(reasonFor(error));
         next = { mode: "write", draft: next.draft, target: 0 };
@@ -277,9 +267,15 @@ async function loadAgents() {
   if (file) await loadGraphs(file, { moveThere: false });
 }
 
-type Draw = (diagram: string) => string | Promise<string>;
+type Draw = (
+  checked: Awaited<ReturnType<typeof check>>,
+) => string | Promise<string>;
 
-async function checkFiles(files: string[], draw: Draw): Promise<number> {
+async function checkFiles(
+  files: string[],
+  draw: Draw,
+  header = (file: string) => `%% ${file}`,
+): Promise<number> {
   const found = findGraphFile();
   const targets =
     files.length > 0
@@ -291,9 +287,10 @@ async function checkFiles(files: string[], draw: Draw): Promise<number> {
   let failed = false;
   for (const file of targets) {
     if (!existsSync(file)) throw new UserFacingError(`${file} does not exist`);
-    const { diagram, errors, notes } = await check(await loadGraphs(file));
-    if (targets.length > 1) console.log(await draw(`%% ${file}`));
-    console.log(await draw(diagram));
+    const checked = await check(await loadGraphs(file));
+    const { errors, notes } = checked;
+    if (targets.length > 1) console.log(header(file));
+    console.log(await draw(checked));
     for (const note of notes) console.error(`note: ${note}`);
     for (const error of errors) console.error(`error: ${error}`);
     failed ||= errors.length > 0;
@@ -374,12 +371,20 @@ async function main([command, ...given]: string[]): Promise<number> {
     const choices = rest.length > 0 ? rest : ["Yes", "No"];
     return (await dynast.ask(first, choices)) === choices[0] ? 0 : 1;
   }
-  if (command === "check") return checkFiles(words, (diagram) => diagram);
+  if (command === "check")
+    return checkFiles(words, ({ framedChart }) => framedChart);
   if (command === "view") {
     const { drawText } = await import("./view.ts");
     const width = process.stdout.isTTY ? process.stdout.columns : undefined;
-    return checkFiles(words, (diagram) =>
-      diagram.startsWith("%%") ? diagram.slice(3) : drawText(diagram, width),
+    return checkFiles(
+      words,
+      async ({ splitCharts }) => {
+        const drawn: string[] = [];
+        for (const diagram of splitCharts)
+          drawn.push(await drawText(diagram, width));
+        return drawn.join("\n\n");
+      },
+      (file) => file,
     );
   }
   if (command === ANSWER_COMMAND && first !== undefined && rest[0]) {

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { route } from "../src/check.ts";
-import { agent, ask } from "../src/index.ts";
+import { agent, ask, graph, sh } from "../src/index.ts";
 
 const bin = process.env.DYNAST_BIN;
 const program = bin
@@ -19,7 +19,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 async function check(body: string, args: string[] = []) {
   await Bun.write(
     join(dir, "dynast.config.ts"),
-    `import { agent, ask, sh, step } from "dynast";\n${body}`,
+    `import { agent, ask, decide, graph, sh, step } from "dynast";\n${body}`,
   );
   const { stdout, stderr, exitCode } = Bun.spawnSync(
     [...program, "check", ...args],
@@ -35,18 +35,27 @@ async function check(body: string, args: string[] = []) {
 
 function arrows(diagram: string) {
   const names = new Map<string, string>();
-  for (const [, id, name] of diagram.matchAll(/(n\d+)(?:\(\[|\[|\{\{)"(.*?)"/g))
+  for (const [, id, name] of diagram.matchAll(
+    /(n\d+)(?:\(\[|\[\[|\[|\{\{|\{)"(.*?)"/g,
+  ))
     names.set(id!, name!);
-  return [
-    ...diagram.matchAll(
-      /^ {2}(n\d+)\S* .*?(?:-- "(.*?)" )?-->.*?(n\d+)[^>]*$/gm,
-    ),
-  ]
-    .map(
-      ([, from, answer, to]) =>
-        `${names.get(from!)} -[${answer ?? ""}]-> ${names.get(to!)}`,
-    )
-    .sort();
+  for (const [, id, name] of diagram.matchAll(/subgraph (g\d+) \["(.*?)"\]/g))
+    names.set(id!, `[${name}]`);
+  let frame = "";
+  const found: string[] = [];
+  for (const row of diagram.split("\n")) {
+    const opened = row.match(/^ {2}subgraph g\d+ \["(.*?)"\]/);
+    if (opened) frame = `${opened[1]}: `;
+    if (row === "  end") frame = "";
+    const arrow = row.match(
+      /^ +([ng]\d+)\S* .*?(?:-- "(.*?)" )?-->.*?([ng]\d+)[^>]*$/,
+    );
+    if (arrow)
+      found.push(
+        `${frame}${names.get(arrow[1]!)} -[${arrow[2] ?? ""}]-> ${names.get(arrow[3]!)}`,
+      );
+  }
+  return found.sort();
 }
 
 test("the chart shows entries, loops, retry limits, and ends", async () => {
@@ -227,6 +236,201 @@ export default async () => {
   expect(arrows).toContain("Write -[]-> empty");
 });
 
+test("check follows every choice of decide, and draws it as a diamond", async () => {
+  const { arrows, out, code } = await check(`
+export default async () => {
+  while (true) {
+    const next = await decide("Where next?", "", ["Fix", "Back to design", "Finish"]);
+    if (next === "Finish") return;
+    await agent(next, "");
+  }
+};`);
+  expect(code).toBe(0);
+  expect(out).toContain('{"Where next?"}');
+  expect(arrows).toEqual(
+    [
+      "default (default) -[]-> Where next?",
+      "Where next? -[Fix]-> Fix",
+      "Where next? -[Back to design]-> Back to design",
+      "Where next? -[Finish]-> End",
+      "Fix -[]-> Where next?",
+      "Back to design -[]-> Where next?",
+    ].sort(),
+  );
+});
+
+test.each([
+  [`[]`, 'decide "Q" has no choices'],
+  [`["A", "A"]`, 'decide "Q" has the choice "A" twice'],
+])("decide with the choices %s is a mistake", async (choices, reason) => {
+  const { err, code } = await check(
+    `export default () => decide("Q", "", ${choices});`,
+  );
+  expect(code).toBe(1);
+  expect(err).toContain(reason);
+});
+
+const commitGraph = `
+export const commit = graph("Commit", async () => {
+  if (!(await sh("git add -A")).ok) throw new Error("Nothing to add");
+  return (await sh("git commit")).ok;
+});`;
+
+test("a graph inside another is one box, framed with its own steps, which do not mix with those outside", async () => {
+  const { arrows, out, code } = await check(`${commitGraph}
+export default async () => {
+  await sh("git add -A");
+  if (await commit()) await sh("git push");
+};`);
+  expect(code).toBe(0);
+  expect(out).toContain('subgraph g0 ["Commit"]');
+  expect(arrows).toEqual(
+    [
+      "default (default) -[]-> git add -A",
+      "git add -A -[ok: true / false]-> [Commit]",
+      "[Commit] -[true]-> git push",
+      "git push -[ok: true / false]-> End",
+      "commit -[]-> [Commit]",
+      "[Commit] -[true / false]-> End",
+      "[Commit] -[]-> Stops: Nothing to add",
+      "Commit: Commit -[]-> git add -A",
+      "Commit: git add -A -[ok: true]-> git commit",
+      "Commit: git add -A -[ok: false]-> Stops: Nothing to add",
+      "Commit: git commit -[ok: true / false]-> Return",
+    ].sort(),
+  );
+});
+
+test("view draws a graph inside another as a box, and its steps once in a chart of their own", async () => {
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { graph, sh } from "dynast";
+const part = graph("Part", async () => { await sh("inside"); });
+export default async function whole() { await part(); await sh("after"); await part(); }`,
+  );
+  const { stdout, exitCode } = Bun.spawnSync([...program, "view"], {
+    cwd: dir,
+  });
+  const out = stdout.toString();
+  expect(exitCode).toBe(0);
+  expect(out).toMatch(/║ +Part +║/);
+  expect(out.match(/│ +inside +│/g)).toHaveLength(1);
+  expect(out.match(/│ +Return +│/g)).toHaveLength(1);
+  expect(out.indexOf("whole")).toBeLessThan(out.indexOf("inside"));
+});
+
+test("a graph inside another counts its 60 steps apart", async () => {
+  const { err, code } = await check(`
+const part = graph("Part", async () => {
+  for (let i = 0; i < 10; i++) await sh("inside");
+});
+export default async () => {
+  for (let i = 0; i < 10; i++) await part();
+};`);
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
+});
+
+test("a frame starts at its graph's name, and shows what happens before the first step", async () => {
+  const { arrows } = await check(`
+const inner = graph("Inner", async () => { await sh("i"); });
+const outer = graph("Outer", async (n: number) => {
+  if (n === 0) throw new Error("zero");
+  if (n === 1) return;
+  await inner();
+});
+export default async () => { await outer(await step("n", () => 0, [0, 1, 2])); };`);
+  expect(arrows).toEqual(
+    [
+      "default (default) -[]-> n",
+      "n -[0 / 1 / 2]-> [Outer]",
+      "[Outer] -[]-> Stops: zero",
+      "[Outer] -[]-> End",
+      "Outer: Outer -[]-> Stops: zero",
+      "Outer: Outer -[]-> Return",
+      "Outer -[]-> [Inner]",
+      "[Inner] -[]-> Return",
+      "Inner: Inner -[]-> i",
+      "Inner: i -[ok: true / false]-> Return",
+    ].sort(),
+  );
+});
+
+test("a graph that calls itself is a box in its own frame, and check ends", async () => {
+  const { arrows, err, code } = await check(`
+const revise = graph("Revise", async () => {
+  await agent("work", "");
+  if ((await ask("OK?", ["Again", "Done"])) === "Again") await revise();
+});
+export default revise;`);
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
+  expect(arrows).toContain("Revise: OK? -[Again]-> Revise");
+  expect(arrows).toContain("Revise: Revise -[]-> Return");
+});
+
+test("graphs that a program could keep calling each other are a note", async () => {
+  const { err, code } = await check(`
+const ping = graph("Ping", async () => { if (!(await sh("test")).ok) await pong(); });
+const pong = graph("Pong", async () => { await agent("fix it", ""); await ping(); });
+export default ping;`);
+  expect(code).toBe(0);
+  expect(err).toContain("A path may never end: ");
+});
+
+test("a loop that a person can leave from inside a graph is not reported", async () => {
+  const { err, code } = await check(`
+const review = graph("Review", () => ask("OK?", ["Again", "Done"]));
+export default async () => { while ((await review()) === "Again") await agent("work", ""); };`);
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
+});
+
+test("the route leaves loops and recursion whose question is inside a graph", async () => {
+  const review = graph("Review", () => ask("OK?", ["Again", "Done"]));
+  const revise = graph("Revise", async () => {
+    await agent("work", "");
+    if ((await ask("OK?", ["Again", "Done"])) === "Again") await revise();
+    await sh("ship");
+  });
+  expect(
+    await route(async () => {
+      while ((await review()) === "Again") await agent("work", "");
+      while ((await review()) === "Again") await agent("polish", "");
+      await sh("ship");
+    }),
+  ).toEqual(["Review", "work", "polish", "ship"]);
+  expect(await route(revise)).toEqual(["work", "OK?", "Revise", "ship"]);
+});
+
+test("a graph keeps the parameters of its function, which check fills in", async () => {
+  const { arrows, code } = await check(`
+export const say = graph("Say", async (words: string, times = 1) => {
+  await step("speak", () => words.repeat(times));
+  return words;
+});`);
+  expect(code).toBe(0);
+  expect(arrows).toContain("Say: speak -[]-> Return");
+});
+
+test("a graph without a name is a mistake", async () => {
+  const { err, code } = await check(
+    `export default graph("", async () => {});`,
+  );
+  expect(code).toBe(1);
+  expect(err).toContain("Give graph a name first");
+});
+
+test("the route of a graph shows a graph inside it as one step, and an exported one by its steps", async () => {
+  const part = graph("Part", async () => {
+    await sh("inside");
+  });
+  expect(
+    await route(async () => {
+      await part();
+      await sh("after");
+    }),
+  ).toEqual(["Part", "after"]);
+  expect(await route(part)).toEqual(["inside"]);
+});
+
 test("a missing file exits 1", async () => {
   const { err, code } = await check("", ["none.ts"]);
   expect(code).toBe(1);
@@ -317,7 +521,16 @@ test("the overview leaves out ask and the old name of once, which still have hel
 
 test("the reference lists every part", () => {
   const { out } = dynast("skill", "dynast-reference");
-  for (const part of ["step", "agent", "sh", "ask", "acp"])
+  for (const part of [
+    "step",
+    "agent",
+    "decide",
+    "sh",
+    "ask",
+    "graph",
+    "acp",
+    "decisionModel",
+  ])
     expect(out).toMatch(new RegExp(`export (async )?function ${part}\\b`));
   expect(out).not.toContain("function cli");
 });

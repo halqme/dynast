@@ -174,7 +174,7 @@ Each start of `dynast run`, `dynast chat`, or `dynast once` is a session, with a
 
 ```text
 ~/.local/state/dynast/<project>/<time>-<id>/
-  events.jsonl       The session, each step's start and end, and changes of refs
+  events.jsonl       The session, each graph's and step's start and end, and changes of refs
   chat.md            The whole conversation, when there was a chat
   output.log         Everything that agents and commands wrote
   dynast.config.ts   A copy, when it differs from the last commit
@@ -221,16 +221,19 @@ until bun test; do dynast once "Fix the failing tests"; done
 
 ## Parts
 
-| Part                             | What it does                                                                            |
-| -------------------------------- | --------------------------------------------------------------------------------------- |
-| `step(name, run, cases?)`        | Runs a function and returns its result. One box in the chart                            |
-| `agent(name, request, options?)` | Asks an agent and returns its answer. Throws on failure                                 |
-| `sh(command)`                    | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
-| `ask(question, answers, field?)` | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
-| `acp(command)`                   | Makes a `launch` for an agent that speaks ACP, such as `acp("agy acp")`                 |
-| `ref(name, value)`               | Holds a value in `.value`, and logs each change                                         |
+| Part                                           | What it does                                                                            |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `step(name, run, cases?)`                      | Runs a function and returns its result. One box in the chart                            |
+| `agent(name, request, options?)`               | Asks an agent and returns its answer. Throws on failure                                 |
+| `decide(question, request, choices, options?)` | Has an agent choose one of `choices`, and returns it                                    |
+| `sh(command)`                                  | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
+| `ask(question, answers, field?)`               | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
+| `acp(command)`                                 | Makes a `launch` for an agent that speaks ACP, such as `acp("agy acp")`                 |
+| `decisionModel({ url, model, key? })`          | Makes a decision model for `decide`, from any server with a Jev-compatible API          |
+| `graph(name, run)`                             | Makes a part that a larger graph can hold. Exported, it also runs alone                 |
+| `ref(name, value)`                             | Holds a value in `.value`, and logs each change                                         |
 
-The options of `agent` are a `launch`, or an object that can hold a role or a `launch`, the MCP servers the agent may use, and skills for it to follow:
+The options of `agent` are a `launch`, or an object that can hold a role or a `launch`, the MCP servers the agent may use, skills for it to follow, and the folder it works in:
 
 ```ts
 await agent("Make the design", request, {
@@ -243,6 +246,7 @@ await agent("Make the design", request, {
     files: { command: "files-mcp", args: ["--root", "."] },
   },
   skills: ["design"],
+  cwd: "../design-tree", // The folder it works in, such as a git worktree the graph made
 });
 ```
 
@@ -259,7 +263,27 @@ const { title, details } = await agent("Write the commit message", request, {
 });
 ```
 
-`agent`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
+When an agent should choose where the graph goes next, use `decide`. It returns one of the choices, and `dynast view` follows each of them. The agent also gives a short reason, which is shown and logged, but not returned:
+
+```ts
+const next = await decide("Where next?", findings, [
+  "Fix",
+  "Back to design",
+  "Finish",
+]);
+```
+
+`decide` takes the options of `agent`, except `fields`. Its agent can also be a decision model, which picks a choice without writing text: give a role `decisionModel({ url, model, key })` in `agents`, and `decide` that role.
+
+A graph can hold another one. Wrap a part in `graph`, and call it like the function it wraps. `dynast view` draws it as one box, and its steps once in a chart of their own. Export it, and it also runs alone, as `dynast run commit`:
+
+```ts
+export const commit = graph("Commit", async () => {
+  /* steps */
+});
+```
+
+`agent`, `decide`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
 
 ## Let an agent write the graph
 

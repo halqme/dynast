@@ -49,6 +49,7 @@ export async function openSession(
   command: string[],
   events: SessionEvents,
   mcp: Record<string, McpServer> = {},
+  cwd = process.cwd(),
 ): Promise<Session> {
   const child = Bun.spawn(command, {
     stdin: "pipe",
@@ -146,7 +147,7 @@ export async function openSession(
         `It does not take MCP servers over HTTP, such as "${overHttp.name}". Give it one with a command instead`,
       );
     const session = await agent.request(methods.agent.session.new, {
-      cwd: process.cwd(),
+      cwd,
       mcpServers,
     });
     sessionId = session.sessionId;
@@ -182,6 +183,7 @@ export async function connect(
   command: string[],
   request: string,
   mcp: Record<string, McpServer>,
+  cwd: string,
 ): Promise<string> {
   const output = stepOutput();
   const session = await openSession(
@@ -205,6 +207,7 @@ export async function connect(
       },
     },
     mcp,
+    cwd,
   );
   try {
     const { stopReason, answer } = await session.prompt(request);

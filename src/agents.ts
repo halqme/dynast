@@ -1,3 +1,4 @@
+import { type DecisionModel, isDecisionModel } from "./decision.ts";
 import { GraphMistake } from "./rehearsal.ts";
 
 export const GRAPH_FILE = "dynast.config.ts";
@@ -11,12 +12,15 @@ const KNOWN: readonly [program: string, command: string][] = [
   ["pi-acp", "pi-acp"],
 ];
 
-export type Agents = Readonly<Record<string, string>>;
+export type Agents = Readonly<Record<string, string | DecisionModel>>;
 
 export type AgentSource =
   "launch" | typeof LOCAL_FILE | "DYNAST_AGENT" | typeof GRAPH_FILE;
 
 export type ChosenAgent = { command: string; from: AgentSource };
+
+export type ChosenDecider =
+  ChosenAgent | { model: DecisionModel; from: AgentSource };
 
 let shared: Agents = {};
 let local: Agents = {};
@@ -41,11 +45,15 @@ function readAgents(value: unknown, file: string): Agents {
     throw new Error(
       `agents in ${file} maps each role to the command that starts its agent, such as { default: "agy acp" }`,
     );
-  const agents: Record<string, string> = {};
+  const agents: Record<string, string | DecisionModel> = {};
   for (const [role, command] of Object.entries(value)) {
+    if (isDecisionModel(command)) {
+      agents[role] = command;
+      continue;
+    }
     if (typeof command !== "string" || !command.trim())
       throw new Error(
-        `agents.${role} in ${file} is not a command. Write the command that starts the agent over ACP, such as "agy acp"`,
+        `agents.${role} in ${file} is not a command. Write the command that starts the agent over ACP, such as "agy acp", or a decision model made with decisionModel`,
       );
     agents[role] = command.trim();
   }
@@ -70,26 +78,52 @@ export function requireRole(role: string): void {
     );
 }
 
-export function chooseAgent(role = "default"): ChosenAgent {
-  requireRole(role);
-  const own = local[role];
-  if (own) return { command: own, from: LOCAL_FILE };
-  if (role === "default") {
-    const fromEnv = agentInEnv();
-    if (fromEnv) return { command: fromEnv, from: "DYNAST_AGENT" };
-  }
-  const project = shared[role];
-  if (project) return { command: project, from: GRAPH_FILE };
-  throw new Error(noAgentMessage());
+export function chooseAcpAgent(role = "default"): ChosenAgent {
+  const chosen = chooseAgentOrModel(role);
+  if ("model" in chosen) throw new Error(onlyForDecide(role, chosen.from));
+  return chosen;
 }
 
-function agentInEnv(): string | undefined {
-  const command = process.env.DYNAST_AGENT?.trim();
-  if (command?.startsWith("acp:"))
+export function chooseAgentOrModel(role = "default"): ChosenDecider {
+  const chosen = findAgent(role);
+  if (!chosen) throw new Error(noAgentMessage());
+  if (typeof chosen.value === "string") {
+    if (chosen.from === "DYNAST_AGENT") refuseOldPrefix(chosen.value);
+    return { command: chosen.value, from: chosen.from };
+  }
+  return { model: chosen.value, from: chosen.from };
+}
+
+export function requireAcpRole(role = "default"): void {
+  const chosen = findAgent(role);
+  if (chosen && typeof chosen.value !== "string")
+    throw new GraphMistake(onlyForDecide(role, chosen.from));
+}
+
+function findAgent(
+  role: string,
+): { value: string | DecisionModel; from: AgentSource } | undefined {
+  requireRole(role);
+  const own = local[role];
+  if (own) return { value: own, from: LOCAL_FILE };
+  if (role === "default") {
+    const fromEnv = process.env.DYNAST_AGENT?.trim();
+    if (fromEnv) return { value: fromEnv, from: "DYNAST_AGENT" };
+  }
+  const project = shared[role];
+  if (project) return { value: project, from: GRAPH_FILE };
+  return undefined;
+}
+
+function onlyForDecide(role: string, from: AgentSource): string {
+  return `The role "${role}" has a decision model in ${from}, which only decide can use. Give this step another role`;
+}
+
+function refuseOldPrefix(command: string): void {
+  if (command.startsWith("acp:"))
     throw new Error(
       `DYNAST_AGENT takes the command alone now. Write DYNAST_AGENT="${command.slice("acp:".length).trim()}"`,
     );
-  return command || undefined;
 }
 
 function noAgentMessage(): string {

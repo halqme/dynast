@@ -1375,3 +1375,59 @@ export default async () => {
     { name: "seen", from: [1], to: [1, 2], seen: "graph end" },
   ]);
 });
+
+describe("graphs inside graphs", () => {
+  const commit = `import { graph, step } from "dynast";
+export const commit = graph("Commit", async (message: string) => {
+  await step("write", () => {});
+  return \`committed \${message}\`;
+});`;
+
+  test("a graph made with graph runs alone by its exported name, with its arguments", async () => {
+    await put("dynast.config.ts", commit);
+    const { out, code } = await dynast(["run", "commit", "fix"]);
+    expect({ out, code }).toEqual({ out: "committed fix\n", code: 0 });
+    const graphs = readEvents().filter((each) =>
+      each.event.startsWith("graph"),
+    );
+    expect(graphs).toEqual([
+      expect.objectContaining({
+        event: "graph start",
+        graph: "Commit",
+        args: ["fix"],
+      }),
+      expect.objectContaining({
+        event: "graph end",
+        graph: "Commit",
+        ok: true,
+      }),
+    ]);
+    expect(graphs[0]).not.toHaveProperty("parent");
+  });
+
+  test("the log numbers each graph, and names the graph or step that holds a graph or a step", async () => {
+    await put(
+      "dynast.config.ts",
+      `${commit}
+export default async () => { await commit("one"); };`,
+    );
+    expect((await dynast(["run", "x"])).code).toBe(0);
+    const events = readEvents();
+    const outer = events.find((each) => each.event === "graph start");
+    const inner = events.find(
+      (each) => each.event === "graph start" && each.graph === "Commit",
+    );
+    expect(outer).toMatchObject({ graph: "default", args: ["x"] });
+    expect(inner).toMatchObject({ parent: outer?.id, args: ["one"] });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "step start",
+        name: "write",
+        parent: inner?.id,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ event: "graph end", id: inner?.id, ok: true }),
+    );
+  });
+});

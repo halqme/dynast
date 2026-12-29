@@ -1,6 +1,6 @@
 ---
 name: dynast-reference
-description: Exact specification of Dynast for agents - what step, agent, sh, ask, and acp take, return, and throw, how a step gets skills and MCP servers, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
+description: Exact specification of Dynast for agents - what step, agent, decide, sh, ask, graph, acp, and decisionModel take, return, and throw, how a step gets skills and MCP servers, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
 ---
 
 # Dynast reference
@@ -10,7 +10,7 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 ## The graph file
 
 - Dynast looks for `dynast.config.ts` in the current folder, and then in each parent folder. The graph, its commands, and its agents all run in the folder that holds the file.
-- Every exported function is a graph. `export default` is the one that a plain request runs. Do not export helpers.
+- Every exported function is a graph. `export default` is the one that a plain request runs. Do not export helpers. A part made with `graph` may be exported, so that it also runs alone.
 - `export const agents` names the project's agents by role. See [Agents and roles](#agents-and-roles).
 - `dynast.local.ts` in the same folder is a person's own file, kept out of Git. Dynast reads only its `agents` from it, and ignores the rest without a word, so graphs in it never run. It is imported, so its top-level code runs.
 - `import … from "dynast"` always gives the parts of the running Dynast, even when another version is installed in the project. That installed package only supplies types to the editor.
@@ -21,23 +21,35 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 
 ## Parts
 
-| Call                             | Returns                                             | Throws                              | Results in `dynast check`                       |
-| -------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------- |
-| `step(name, run, cases?)`        | What `run` returns                                  | What `run` throws                   | Each of `cases`, or `undefined` without them    |
-| `agent(name, request, options?)` | The answer, as a string                             | When the agent fails or stops early | `""`, or an empty string in each of `fields`    |
-| `sh(command)`                    | `{ ok, out }`                                       | Never for a failing command         | `ok: true` and `ok: false`, with an empty `out` |
-| `ask(question, answers, field?)` | The chosen answer, or the text written in the field | When stdin is closed                | Each answer, and `field`                        |
-| `ref(name, value)`               | An object whose `.value` holds the value            | When `name` is empty                | Not a step. It works as in a run                |
+| Call                                           | Returns                                             | Throws                              | Results in `dynast check`                       |
+| ---------------------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------- |
+| `step(name, run, cases?)`                      | What `run` returns                                  | What `run` throws                   | Each of `cases`, or `undefined` without them    |
+| `agent(name, request, options?)`               | The answer, as a string                             | When the agent fails or stops early | `""`, or an empty string in each of `fields`    |
+| `decide(question, request, choices, options?)` | One of `choices`                                    | When the agent fails or stops early | Each of `choices`                               |
+| `sh(command)`                                  | `{ ok, out }`                                       | Never for a failing command         | `ok: true` and `ok: false`, with an empty `out` |
+| `ask(question, answers, field?)`               | The chosen answer, or the text written in the field | When stdin is closed                | Each answer, and `field`                        |
+| `graph(name, run)`                             | A function that takes and returns what `run` does   | What `run` throws                   | One box, and its steps in a chart of their own  |
+| `ref(name, value)`                             | An object whose `.value` holds the value            | When `name` is empty                | Not a step. It works as in a run                |
 
 **`step`** is one box in the chart, and steps with the same name share it. The checker clones the examples with `structuredClone`, so they must be plain data. Steps inside a `step` run normally but do not appear in the chart.
 
 **`agent`** starts a new session each time. There is no way to continue an earlier one. With `fields`, such as `{ fields: { title: "The subject line", details: "The body" } }`, the result is an object that holds a text for each field, instead of the answer as a string.
 
+**`decide`** has an agent choose one of `choices`, and returns it, typed as their union. It is a step whose name is the question. The agent answers through the same tool as `fields`, which turns down anything that is not exactly one of the choices, or that has no reason. The reason is shown, and logged in `step end`, but not returned. Nothing is added to the choices: when the agent may be unable to choose, offer a way out such as `"Ask a person"`. Its options are those of `agent` without `fields`, and `launch` may also be a decision model. An empty list, or a choice given twice, is an error in `dynast check`.
+
+**`graph`** wraps a function as a graph that a larger graph can hold: `export const commit = graph("Commit", async (message: string) => { … })`. Call the result as you would call the function. Exported, it is also a graph of its own, run by its exported name, such as `dynast run commit "fix: …"`.
+
+- In the chart it is one box, and its steps are drawn apart, so a step inside it never shares a box with a step of the same name outside. See [How the checker works](#how-the-checker-works).
+- Graphs with the same name share a box and one chart of steps, as steps do: the checker cannot tell a graph that came round again in a loop from one used in another place. Give different parts different names.
+- It keeps the parameters of the function, and its `length`, which the checker reads to fill them in.
+- A plain function that is not wrapped works as before: its steps belong to the graph that calls it.
+- An empty name is an error when the file loads.
+
 **`sh`** runs `sh -c`, with stdout and stderr together in `out`, without the newlines at the end. The command gets no input, so one that waits for an answer does not work. The command text is the name of the box. A command built from changing values gives a new box each time, so run that one with `Bun.$` inside a named `step`.
 
 **`ask`** offers fixed answers. In a terminal a person picks one with the arrow keys, and the first is selected at the start. Otherwise Dynast reads a line that holds an answer or its number. With `field`, such as `ask("Is this right?", ["Approve", "Stop"], "Write what to change")`, a last row takes one line of free text, and `field` tells the person what to write there. The result is then any string that is not empty, so compare it with each fixed answer first and treat the rest as their text. Text that equals an answer counts as that answer. Give no answers, `ask("What should change?", [], "Write it here")`, to only take text. Questions from parallel steps come one at a time.
 
-The third argument of `agent` is a launcher, or an object with any of `role`, `launch`, `mcp`, `skills`, and `fields`:
+The third argument of `agent` is a launcher, or an object with any of `role`, `launch`, `mcp`, `skills`, `cwd`, and `fields`:
 
 ```ts
 await agent("Make the design", request, {
@@ -79,9 +91,34 @@ A step's agent comes from the first of these that has it:
 - When nothing names the agent of a step, the step throws, and lists the ACP agents that are installed. `dynast check` and `dynast view` do not need any agent.
 - Name roles for what the step needs, such as `strong` or `fast`, not after a model. Then a person who uses another agent can replace each one in `dynast.local.ts`, and the graph stays as it is.
 
+### Decision models
+
+A decision model picks one of the choices without writing text. No graph needs one: `decide` works with any ACP agent. `decisionModel({ url, model, key })` makes one from any server that speaks a Jev-compatible API, whether a service, a gateway, or one of your own. Give it to `decide` as `launch`, or put it in `agents` as a role, which `dynast.local.ts` can then replace with an ACP agent, or the other way round.
+
+```ts
+export const agents = {
+  default: "claude-agent-acp",
+  judge: decisionModel({
+    url: "https://decisions.example.com/v1/decide",
+    model: "small-judge",
+    key: process.env.DECISION_API_KEY,
+  }),
+};
+const next = await decide("Where next?", findings, ["Fix", "Finish"], {
+  role: "judge",
+});
+```
+
+- `url` is the full address that takes the questions, and `model` is the name that server knows. Neither has a default, and leaving one out is an error when the file loads.
+- `key` is sent as `Authorization: Bearer <key>`. Without it, no such header is sent, for a server that needs none.
+- The request is a `POST` of `{ model, state, questions: { decision: { type: "choice", instructions, criteria } } }`: `state` is the request, `instructions` the question, and `criteria` has each choice as a key, with `null` for its description.
+- The response must hold the choice in `answers.decision.choice`. `confidence` and `probabilities` beside it are optional. Any other response stops the step with an error.
+- It gives no reason, so `reason` is null in the log, and `confidence` and `probabilities` are logged when the server gives them. The screen shows the choice, and its confidence.
+- It does not use `mcp`, `skills`, or `cwd`. Only `decide` can use a role whose agent is a decision model, and any other step that names it is an error in `dynast check`.
+
 ### Launchers
 
-A launcher is a function that takes the request, and the step's MCP servers as `{ mcp }`, and returns a promise of the answer. A step with one ignores every setting outside the graph, so give one only when the step must use that agent.
+A launcher is a function that takes the request, and the step's MCP servers and folder as `{ mcp, cwd }`, and returns a promise of the answer. `cwd` is always an absolute path. A step with one ignores every setting outside the graph, so give one only when the step must use that agent.
 
 - `acp(command)` starts an agent that speaks the Agent Client Protocol. The answer is the text after its last tool call. When the agent asks for permission, the person gets the question, so a run without a person needs an agent that is already allowed to do its work.
 - `acp` splits `command` on spaces and knows no quotes. Set variables with `env`: `acp("env ANTHROPIC_MODEL=haiku claude-agent-acp")`. For anything else, write a function.
@@ -102,6 +139,16 @@ A launcher is a function that takes the request, and the step's MCP servers as `
 - Checked with `agy acp` 1.6.4, `claude-agent-acp` 0.120.1, and `opencode acp` 2.4.5: each called a tool of an HTTP server with a header, and of a stdio server.
 - An agent that has a server or a skill may still not use it. Check what it made in the next `step`, such as a file that must exist.
 
+### The agent's folder
+
+**`cwd`** is the folder the agent works in, such as a git worktree that the graph made. `acp` gives it to the agent as the folder of its session. The agent's own process still starts in the folder of `dynast.config.ts`, so a relative command in `agents` keeps working.
+
+- A relative path is relative to the folder the graph runs in, which is the folder of `dynast.config.ts`. A path that starts with `~` is in the home folder.
+- Without `cwd`, the agent works in the folder the graph runs in.
+- A folder that is not there stops the step before the agent starts. `dynast check` does not look for it, because the graph usually makes it in an earlier step.
+- Dynast neither makes nor removes the folder. Do both in the graph, such as with `sh("git worktree add ../left")` before and `sh("git worktree remove ../left")` after.
+- `sh` has no `cwd`. Write `cd ../left && bun test`.
+
 ### Fields
 
 **`fields`** maps the name of each field to what the agent should write there. Dynast gives the agent an MCP server named `dynast` with one tool, `submit_answer`, and the call's input becomes the result. Quotes, code blocks, and backticks arrive as written.
@@ -115,7 +162,7 @@ A launcher is a function that takes the request, and the step's MCP servers as `
 
 ### Parallel steps
 
-`Promise.all` runs steps at the same time and draws a fork and a join. When one throws and nothing catches it, the graph ends, and Dynast stops every process it started. When something catches it, the others keep running. Use `Promise.allSettled` to wait for all of them and look at each result.
+`Promise.all` runs steps at the same time and draws a fork and a join. Agents that edit files at the same time need a folder each: give each one a git worktree in `cwd`. When one throws and nothing catches it, the graph ends, and Dynast stops every process it started. When something catches it, the others keep running. Use `Promise.allSettled` to wait for all of them and look at each result.
 
 ## How the checker works
 
@@ -125,9 +172,9 @@ What follows from that:
 
 - Code between steps, and at the top level of the file, runs for real.
 - Every parameter without a default gets the string `"argument"`, including an optional one such as `request?`. A parameter with a default gets the default. A branch on a parameter is therefore followed on one side only.
-- A branch on an agent's answer is followed only for the empty string.
+- A branch on an agent's answer is followed only for the empty string. A branch on `decide` is followed for each choice.
 - `catch` blocks are not followed, because steps never throw here.
-- One path holds at most 60 steps. A longer one is treated as a loop.
+- One path holds at most 60 steps. A longer one is treated as a loop. A graph made with `graph` counts as one step of the graph that holds it, and each time it runs, its own steps are counted apart. The runs of a graph that calls itself, directly or through another, are counted together.
 - `console` is silent, and the clock and random numbers are fixed. Each path runs under two different clocks, to find graphs that depend on them.
 
 So a clean result means that the followed paths run. When a branch is missing from the chart, look for a decision that was made outside a step, or for missing `cases`.
@@ -144,7 +191,9 @@ So a clean result means that the followed paths run. When a branch is missing fr
 
 Errors give exit code 1. Notes do not.
 
-In the chart, a question to a person is a hexagon, `{{"…"}}` in Mermaid, and `dynast view` draws it with `<` and `>` at its sides. A label such as `ok: false (visit 4)` means that the edge is first taken on the fourth visit to that box. That is how a retry limit shows. `Stops: …` is a `throw` with its message.
+In the chart, a question to a person is a hexagon, `{{"…"}}` in Mermaid, and `dynast view` draws it with `<` and `>` at its sides. A `decide` is a diamond, `{"…"}`, drawn with `◇` at its corners. A label such as `ok: false (visit 4)` means that the edge is first taken on the fourth visit to that box. That is how a retry limit shows. `Stops: …` is a `throw` with its message.
+
+A graph made with `graph` is drawn in two ways. `dynast view` draws it as one box, `[["…"]]` in Mermaid and `║` at its sides, and then draws each such graph once, in a chart of its own below, from its name to `Return`. `dynast check` prints one Mermaid chart, in which each such graph is a `subgraph` frame around its steps. The frame starts at the graph's name, as its chart in `dynast view` does. A graph inside a graph is a frame of its own beside the first one, with an arrow to it. One that calls itself is a box in its own frame. The arrows that leave the box are labeled with what the graph returned, when that differs between them, as the arrows of a `step` are labeled with its cases. A `throw` inside it is drawn both inside, and as an arrow from its box.
 
 ## Commands
 
@@ -180,20 +229,21 @@ The folder is `~/.local/state/dynast/<project>/<time>-<id>/`, or the same under 
 
 The events:
 
-| `event`       | Fields                                                                                                                                                                                                                                   |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session`     | `started`, `dynast` (its version), `words`, `cwd` (where it started), `project`, `config`, `pid`, and `git` in a repository: `head`, `configCommit` (the last commit that changed the graph file), `uncommittedChanges`, `configChanged` |
-| `graph start` | `graph`, `args`                                                                                                                                                                                                                          |
-| `step start`  | `step` (a number for this run of the step), `name`, `kind` (`step`, `agent`, `sh`, or `ask`), and `parent` for a step inside a step                                                                                                      |
-| `agent`       | `step`, `role` (null for a `launch` without one), `agent` (the command, or null for a launcher not made by `acp`), `from` (`launch`, `dynast.local.ts`, `DYNAST_AGENT`, or `dynast.config.ts`)                                           |
-| `step end`    | `step`, `name`, `ok` (false when it threw or returned `ok: false`), `ms`, `answer` for `ask`, `error` when it threw, and the fields of `agent`                                                                                           |
-| `ref`         | `ref` (a number for the ref), `name`, `from`, `to`, and `seen`: `creation`, `assignment`, `step start`, `step end`, or `graph end`, with `step` for the two at a step                                                                    |
-| `graph end`   | `graph`, `ok`, `ms`                                                                                                                                                                                                                      |
-| `chat`        | `agent`, `from`, when a chat opens                                                                                                                                                                                                       |
-| `error`       | `message`, the reason a graph or the command stopped                                                                                                                                                                                     |
-| `end`         | `code`, the exit code. Missing when the process was killed                                                                                                                                                                               |
+| `event`       | Fields                                                                                                                                                                                                                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `session`     | `started`, `dynast` (its version), `words`, `cwd` (where it started), `project`, `config`, `pid`, and `git` in a repository: `head`, `configCommit` (the last commit that changed the graph file), `uncommittedChanges`, `configChanged`                                                               |
+| `graph start` | `graph` (its exported name, or the name given to `graph`), `id` (a number for this run of the graph), `parent` for a graph inside another, `args`                                                                                                                                                      |
+| `step start`  | `step` (a number for this run of the step), `name`, `kind` (`step`, `agent`, `decide`, `sh`, or `ask`), and `parent`, the `id` of the graph or the `step` of the step that holds it                                                                                                                    |
+| `agent`       | `step`, `role` (null for a `launch` without one), `agent` (the command, or null for a launcher not made by `acp` and for a decision model), `model` for a decision model, `from` (`launch`, `dynast.local.ts`, `DYNAST_AGENT`, or `dynast.config.ts`), `cwd` (the absolute path of the agent's folder) |
+| `decision`    | `step`, `choice`, `reason` (null from a decision model), and `confidence` and `probabilities` from a decision model                                                                                                                                                                                    |
+| `step end`    | `step`, `name`, `ok` (false when it threw or returned `ok: false`), `ms`, `answer` for `ask`, `error` when it threw, and the fields of `agent` and `decision`                                                                                                                                          |
+| `ref`         | `ref` (a number for the ref), `name`, `from`, `to`, and `seen`: `creation`, `assignment`, `step start`, `step end`, or `graph end`, with `step` for the two at a step                                                                                                                                  |
+| `graph end`   | `graph`, `id`, `ok`, `ms`                                                                                                                                                                                                                                                                              |
+| `chat`        | `agent`, `from`, when a chat opens                                                                                                                                                                                                                                                                     |
+| `error`       | `message`, the reason a graph or the command stopped                                                                                                                                                                                                                                                   |
+| `end`         | `code`, the exit code. Missing when the process was killed                                                                                                                                                                                                                                             |
 
-A step start without its end is where a run stopped. Steps that share a name, or run in parallel, differ in `step`.
+A step start without its end is where a run stopped. Steps that share a name, or run in parallel, differ in `step`. Graphs and steps take their numbers from one count, so `parent` always names one thing, and following it gives the path of graphs that led to a step.
 
 **`ref(name, value)`** holds a value in `.value`, and logs its changes as `ref` events. Setting `.value` logs at once, when the new value differs. A change inside the value, such as `list.value.push(x)`, is found by comparing a copy at the start and end of every step and at the end of the graph. Plain data is logged as JSON, and anything else, such as a `Map`, as Bun prints it. Use it for what the log should show about the path a graph took, such as how many times a loop ran. In `dynast check` it works the same and logs nothing, so a branch on `.value` is followed as on any variable.
 

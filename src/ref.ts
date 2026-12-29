@@ -87,7 +87,7 @@ function snapshot(value: unknown): unknown {
   }
 }
 
-function toLoggable(value: unknown): unknown {
+export function toLoggable(value: unknown): unknown {
   let text: string | undefined;
   try {
     text = JSON.stringify(value);

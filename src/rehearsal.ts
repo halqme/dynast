@@ -1,12 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-export type AnsweredBy = "program" | "person";
+export type StepKind = "step" | "agent" | "decide" | "sh" | "ask";
 
-export type Rehearsal = (
-  name: string,
-  cases: readonly unknown[],
-  answeredBy: AnsweredBy,
-) => Promise<unknown>;
+export type Rehearsal = {
+  step(
+    name: string,
+    cases: readonly unknown[],
+    kind: StepKind,
+  ): Promise<unknown>;
+  graph<T>(name: string, run: () => T | Promise<T>): Promise<T>;
+};
 
 const rehearsals = new AsyncLocalStorage<Rehearsal>();
 

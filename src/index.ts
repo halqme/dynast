@@ -1,8 +1,24 @@
 /// <reference types="bun" preserve="true" />
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { connect } from "./acp.ts";
-import { chooseAgent, requireRole } from "./agents.ts";
+import {
+  type AgentSource,
+  chooseAcpAgent,
+  chooseAgentOrModel,
+  requireAcpRole,
+  requireRole,
+} from "./agents.ts";
 import { withSkills } from "./agent-skills.ts";
 import { ANSWER_SERVER, askForFields } from "./answer.ts";
+import {
+  type DecisionModel,
+  decideWith,
+  type DecisionModelOptions,
+  isDecisionModel,
+  makeDecisionModel,
+} from "./decision.ts";
 import { streamAndCollect } from "./process.ts";
 import {
   keepAnswer,
@@ -10,7 +26,13 @@ import {
   showStep,
   stepOutput,
 } from "./progress.ts";
-import { GraphMistake, noteStep, runStep, type StepKind } from "./step.ts";
+import {
+  GraphMistake,
+  makeGraph,
+  noteStep,
+  runStep,
+  type StepKind,
+} from "./step.ts";
 import { question, showStepFailure } from "./terminal.ts";
 
 /**
@@ -21,16 +43,21 @@ export type McpServer =
   | { url: string; headers?: Record<string, string> }
   | { command: string; args?: string[]; env?: Record<string, string> };
 
-/** What a step gives its agent besides the request. */
-export type Tools = { mcp: Record<string, McpServer> };
+/**
+ * What a step gives its agent besides the request: its MCP servers, and the absolute path of the
+ * folder it works in.
+ */
+export type Tools = { mcp: Record<string, McpServer>; cwd: string };
 
 /**
  * Starts an agent. Takes a request and returns the answer. Throws on failure.
- * `tools` holds the MCP servers that the step names. A Launch you write may ignore them.
+ * `tools` holds the MCP servers that the step names, and the folder to work in. A Launch you
+ * write may ignore them.
  */
 export type Launch = (ask: string, tools?: Tools) => Promise<string>;
 
 export { ref, type Ref } from "./ref.ts";
+export type { DecisionModel, DecisionModelOptions } from "./decision.ts";
 
 const launchCommands = new WeakMap<Launch, string>();
 
@@ -50,7 +77,28 @@ export type AgentOptions = {
    * Dynast reads each SKILL.md into the request, so the agent need not have the skill installed.
    */
   skills?: string[];
+  /**
+   * The folder the agent works in, such as a git worktree that the graph made. A relative path is
+   * relative to the folder the graph runs in, which is the folder of dynast.config.ts.
+   * Without it, that folder.
+   */
+  cwd?: string;
 };
+
+/**
+ * Makes a graph that a larger graph can hold, and that runs alone when it is exported.
+ * Call it as you would call `run`: it takes the same arguments, and returns what `run` returns.
+ *
+ * In the chart it is one box, and its steps are drawn apart, so their names do not mix with
+ * those outside. Keep `name` constant. Graphs with the same name share a box, like steps.
+ * `dynast check` counts its 60 steps apart from the graph that holds it.
+ */
+export function graph<A extends unknown[], R>(
+  name: string,
+  run: (...args: A) => R,
+): (...args: A) => Promise<Awaited<R>> {
+  return makeGraph(name, run);
+}
 
 /**
  * Runs a function and returns its result. Becomes one box in the chart.
@@ -74,7 +122,7 @@ function stepOf<T>(
   run: () => T | Promise<T>,
   cases?: T[],
 ): Promise<T> {
-  return runStep(name, () => showStep(name, run), cases, "program", kind);
+  return runStep(name, () => showStep(name, run), cases, kind);
 }
 
 /**
@@ -104,29 +152,24 @@ export async function agent(
     launch,
     mcp = {},
     skills = [],
+    cwd,
     fields,
   }: AgentOptions & { fields?: Record<string, string> } = typeof options ===
   "function"
     ? { launch: options }
     : options;
-  if (role !== undefined) requireRole(role);
+  if (launch) {
+    if (role !== undefined) requireRole(role);
+  } else requireAcpRole(role);
   const request = withSkills(ask, skills);
-  const chooseLaunch = (): Launch => {
+  const chooseLaunch = () => {
     const chosen = launch
-      ? { command: launchCommands.get(launch), from: "launch" }
-      : chooseAgent(role);
-    noteStep("agent", {
-      role: role ?? (launch ? null : "default"),
-      agent: chosen.command ?? null,
-      from: chosen.from,
-    });
-    return launch ?? acp(chosen.command as string);
+      ? { command: launchCommands.get(launch), from: "launch" as const }
+      : chooseAcpAgent(role);
+    return useLaunch(role, launch, chosen, cwd);
   };
   if (fields) {
-    if (ANSWER_SERVER in mcp)
-      throw new GraphMistake(
-        `"${ANSWER_SERVER}" is the MCP server that takes the fields. Give yours another name`,
-      );
+    requireFreeAnswerServer(mcp, "fields");
     const example = Object.fromEntries(
       Object.keys(fields).map((field) => [field, ""]),
     );
@@ -136,7 +179,7 @@ export async function agent(
       async () => {
         const launcher = chooseLaunch();
         const answer = await askForFields(fields, request, (request, server) =>
-          launcher(request, { mcp: { ...mcp, [ANSWER_SERVER]: server } }),
+          launcher(request, { ...mcp, [ANSWER_SERVER]: server }),
         );
         const text = Object.entries(answer)
           .map(([field, value]) => `${field}: ${value}`)
@@ -154,12 +197,168 @@ export async function agent(
     "agent",
     name,
     async () => {
-      const answer = await chooseLaunch()(request, { mcp });
+      const launcher = chooseLaunch();
+      const answer = await launcher(request, mcp);
       keepAnswer(answer);
       return answer;
     },
     [""],
   );
+}
+
+function useLaunch(
+  role: string | undefined,
+  launch: Launch | undefined,
+  chosen: { command?: string; from: AgentSource },
+  cwd: string | undefined,
+): (request: string, mcp: Record<string, McpServer>) => Promise<string> {
+  const folder = folderFor(cwd);
+  noteStep("agent", {
+    role: role ?? (launch ? null : "default"),
+    agent: chosen.command ?? null,
+    from: chosen.from,
+    cwd: folder,
+  });
+  const start = launch ?? acp(chosen.command as string);
+  return (request, mcp) => start(request, { mcp, cwd: folder });
+}
+
+function folderFor(cwd: string | undefined): string {
+  if (cwd === undefined) return process.cwd();
+  const folder = resolve(cwd.replace(/^~(?=\/|$)/, homedir()));
+  if (!existsSync(folder) || !statSync(folder).isDirectory())
+    throw new Error(`There is no folder ${cwd} for the agent to work in`);
+  return folder;
+}
+
+function requireFreeAnswerServer(
+  mcp: Record<string, McpServer>,
+  what: string,
+): void {
+  if (ANSWER_SERVER in mcp)
+    throw new GraphMistake(
+      `"${ANSWER_SERVER}" is the MCP server that takes the ${what}. Give yours another name`,
+    );
+}
+
+/** The options of `decide`. `launch` may also be a decision model. */
+export type DecideOptions = Omit<AgentOptions, "launch"> & {
+  launch?: Launch | DecisionModel;
+};
+
+/**
+ * Has an agent choose where the graph goes next, and returns the choice.
+ * The agent gives it through a tool call that takes nothing but one of `choices`, with a short
+ * reason. The reason is shown and logged, and is not returned. Throws on failure.
+ *
+ * The role's agent, or `launch`, may be a decision model made with `decisionModel`. It gets the request
+ * alone, without `mcp`, `skills`, or `cwd`, and gives no reason.
+ *
+ * Nothing is added to the choices. When the agent may be unable to choose, give it a way out,
+ * such as "Ask a person".
+ *
+ * @param name The question, such as "Where next?". It names the box, like the name of a step.
+ */
+export async function decide<const T extends string>(
+  name: string,
+  ask: string,
+  choices: readonly T[],
+  options: Launch | DecisionModel | DecideOptions = {},
+): Promise<T> {
+  const {
+    role,
+    launch,
+    mcp = {},
+    skills = [],
+    cwd,
+  }: DecideOptions = typeof options === "function" || isDecisionModel(options)
+    ? { launch: options }
+    : options;
+  if (choices.length === 0)
+    throw new GraphMistake(`decide "${name}" has no choices`);
+  const twice = choices.find((choice, i) => choices.indexOf(choice) !== i);
+  if (twice !== undefined)
+    throw new GraphMistake(`decide "${name}" has the choice "${twice}" twice`);
+  if (role !== undefined) requireRole(role);
+  requireFreeAnswerServer(mcp, "choice");
+  const request = withSkills(ask, skills);
+  return stepOf(
+    "decide",
+    name,
+    async () => {
+      const chosen =
+        launch === undefined
+          ? chooseAgentOrModel(role)
+          : isDecisionModel(launch)
+            ? { model: launch, from: "launch" as const }
+            : { command: launchCommands.get(launch), from: "launch" as const };
+      const output = stepOutput();
+      if ("model" in chosen) {
+        noteStep("agent", {
+          role: role ?? (launch ? null : "default"),
+          agent: null,
+          model: chosen.model.model,
+          from: chosen.from,
+        });
+        const { choice, confidence, probabilities } = await decideWith(
+          chosen.model,
+          name,
+          ask,
+          choices,
+        );
+        noteStep("decision", {
+          choice,
+          reason: null,
+          confidence,
+          probabilities,
+        });
+        const text =
+          confidence === undefined
+            ? choice
+            : `${choice} (confidence ${confidence.toFixed(2)})`;
+        output.prose(text);
+        output.endProse();
+        keepAnswer(text);
+        return choice as T;
+      }
+      const launcher = useLaunch(
+        role,
+        launch as Launch | undefined,
+        chosen,
+        cwd,
+      );
+      const { choice, reason } = await askForFields(
+        {
+          choice: {
+            description: "Exactly one of the choices, as written",
+            choices,
+          },
+          reason: {
+            description: "Why, in one or two short sentences",
+            mayBeEmpty: false,
+          },
+        },
+        `${request}\n\nDecide: ${name}\nChoose exactly one of these, and say briefly why:\n${choices.map((choice) => `- ${choice}`).join("\n")}`,
+        (request, server) =>
+          launcher(request, { ...mcp, [ANSWER_SERVER]: server }),
+      );
+      noteStep("decision", { choice, reason });
+      const text = `${choice}: ${reason}`;
+      output.prose(text);
+      output.endProse();
+      keepAnswer(text);
+      return choice as T;
+    },
+    [...choices],
+  );
+}
+
+/**
+ * Makes a decision model for `decide`, or for a role in `agents`. The server at `url` may be any
+ * that speaks a Jev-compatible API, whether a service, a gateway, or one of your own.
+ */
+export function decisionModel(options: DecisionModelOptions): DecisionModel {
+  return makeDecisionModel(options);
 }
 
 /**
@@ -218,7 +417,7 @@ export function ask(
       }
     },
     field === undefined ? choices : [...choices, field],
-    "person",
+    "ask",
   );
 }
 
@@ -229,7 +428,12 @@ export function ask(
  */
 export function acp(command: string): Launch {
   const launch: Launch = (request, tools) =>
-    connect(command.trim().split(/\s+/), request, tools?.mcp ?? {});
+    connect(
+      command.trim().split(/\s+/),
+      request,
+      tools?.mcp ?? {},
+      tools?.cwd ?? process.cwd(),
+    );
   launchCommands.set(launch, command.trim());
   return launch;
 }

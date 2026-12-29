@@ -9,12 +9,12 @@ Graph engineering moves the control flow of agent work out of the prompt and int
 
 A prompt that says "always run the tests, and never commit while they fail" is a request. Code that runs the tests and reaches the commit only when they pass is a guarantee. Agents skip instructions more often as work gets longer, so the rules that matter most should not depend on being remembered.
 
-| Part  | Question it answers                 | In Dynast                         |
-| ----- | ----------------------------------- | --------------------------------- |
-| Node  | What happens here?                  | `agent`, `sh`, `ask`, `step`      |
-| Edge  | What happens next, and why?         | `if`, `for`, `throw`, `return`    |
-| State | What does the next node know?       | Variables, files, the git history |
-| Gate  | What proves that this node is done? | A result that code can check      |
+| Part  | Question it answers                 | In Dynast                             |
+| ----- | ----------------------------------- | ------------------------------------- |
+| Node  | What happens here?                  | `agent`, `sh`, `ask`, `step`, `graph` |
+| Edge  | What happens next, and why?         | `if`, `for`, `throw`, `decide`        |
+| State | What does the next node know?       | Variables, files, the git history     |
+| Gate  | What proves that this node is done? | A result that code can check          |
 
 ## Decide whether you need a graph
 

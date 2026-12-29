@@ -9,7 +9,12 @@ export const ANSWER_TOOL = "submit_answer";
 /** The hidden command that agents start as an MCP server. */
 export const ANSWER_COMMAND = "answer-server";
 
-type Fields = Record<string, string>;
+export type Fields = Record<
+  string,
+  | string
+  | { description: string; choices: readonly string[] }
+  | { description: string; mayBeEmpty: false }
+>;
 
 /**
  * Asks for an answer in named fields. The agent gives it by calling a tool of an MCP server,
@@ -17,7 +22,7 @@ type Fields = Record<string, string>;
  * and Dynast has no other line to it.
  */
 export async function askForFields<F extends string>(
-  fields: Record<F, string>,
+  fields: Record<F, Fields[string]>,
   request: string,
   launch: (request: string, server: McpServer) => Promise<unknown>,
 ): Promise<Record<F, string>> {
@@ -108,9 +113,25 @@ async function respond(
       const wrong = names.filter((name) => typeof given[name] !== "string");
       if (wrong.length > 0)
         return toolResult(`Give text for: ${wrong.join(", ")}`, true);
-      const answer = Object.fromEntries(
-        names.map((name) => [name, (given[name] as string).trim()]),
-      );
+      const answer: Record<string, string> = {};
+      for (const [name, field] of Object.entries(fields)) {
+        const text = given[name] as string;
+        if (typeof field === "string" || !("choices" in field)) {
+          answer[name] = text.trim();
+          if (typeof field !== "string" && !answer[name])
+            return toolResult(`${name} must not be empty`, true);
+          continue;
+        }
+        const choice = field.choices.includes(text)
+          ? text
+          : field.choices.find((choice) => choice.trim() === text.trim());
+        if (choice === undefined)
+          return toolResult(
+            `${name} must be exactly one of: ${field.choices.map((choice) => JSON.stringify(choice)).join(", ")}`,
+            true,
+          );
+        answer[name] = choice;
+      }
       await Bun.write(file, JSON.stringify(answer));
       return toolResult("Received");
     }
@@ -131,9 +152,17 @@ function describeTool(fields: Fields) {
     inputSchema: {
       type: "object",
       properties: Object.fromEntries(
-        Object.entries(fields).map(([name, description]) => [
+        Object.entries(fields).map(([name, field]) => [
           name,
-          { type: "string", description },
+          typeof field === "string"
+            ? { type: "string", description: field }
+            : {
+                type: "string",
+                description: field.description,
+                ...("choices" in field
+                  ? { enum: field.choices }
+                  : { minLength: 1 }),
+              },
         ]),
       ),
       required: Object.keys(fields),

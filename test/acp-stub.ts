@@ -39,6 +39,7 @@ async function submit(inputs: unknown[]) {
 const [script] = process.argv.slice(2);
 const told: string[] = [];
 let servers: unknown;
+let sessionCwd: string;
 let cancelled = Promise.withResolvers<void>();
 
 agent({ name: "stub" })
@@ -50,6 +51,7 @@ agent({ name: "stub" })
   }))
   .onRequest(methods.agent.session.new, ({ params }) => {
     servers = params.mcpServers;
+    sessionCwd = params.cwd;
     return { sessionId: "s" };
   })
   .onNotification(methods.agent.session.cancel, () => cancelled.resolve())
@@ -107,6 +109,10 @@ agent({ name: "stub" })
     }
     if (word === "servers") {
       await say(JSON.stringify(servers));
+      return { stopReason: "end_turn" };
+    }
+    if (word === "cwd") {
+      await say(sessionCwd);
       return { stopReason: "end_turn" };
     }
     if (word === "told") {

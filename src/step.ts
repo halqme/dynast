@@ -1,32 +1,29 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { logEvent } from "./log.ts";
-import { logChangedRefs } from "./ref.ts";
-import { type AnsweredBy, currentRehearsal } from "./rehearsal.ts";
+import { logChangedRefs, toLoggable } from "./ref.ts";
+import { currentRehearsal, GraphMistake, type StepKind } from "./rehearsal.ts";
 
 export {
-  type AnsweredBy,
   GraphMistake,
   type Rehearsal,
   rehearseWith,
+  type StepKind,
 } from "./rehearsal.ts";
 
-export type StepKind = "step" | "agent" | "sh" | "ask";
+type RunRecord = { id: number; facts: Record<string, unknown> };
 
-type StepRecord = { id: number; facts: Record<string, unknown> };
-
-const records = new AsyncLocalStorage<StepRecord>();
-let lastId = 0;
+const records = new AsyncLocalStorage<RunRecord>();
+let lastRunId = 0;
 
 export async function runStep<T>(
   name: string,
   run: () => T | Promise<T>,
   cases: readonly T[] = [],
-  answeredBy: AnsweredBy = "program",
-  kind: StepKind = answeredBy === "person" ? "ask" : "step",
+  kind: StepKind = "step",
 ): Promise<T> {
   const rehearsal = currentRehearsal();
-  if (rehearsal) return (await rehearsal(name, cases, answeredBy)) as T;
-  const record: StepRecord = { id: ++lastId, facts: {} };
+  if (rehearsal) return (await rehearsal.step(name, cases, kind)) as T;
+  const record: RunRecord = { id: ++lastRunId, facts: {} };
   const parent = records.getStore()?.id;
   logChangedRefs("step start", record.id);
   logEvent({
@@ -57,6 +54,69 @@ export async function runStep<T>(
     end(false, {
       error: error instanceof Error ? error.message : String(error),
     });
+    throw error;
+  }
+}
+
+const subgraphs = new WeakMap<object, string>();
+
+export function subgraphName(run: unknown): string | undefined {
+  return typeof run === "function" ? subgraphs.get(run) : undefined;
+}
+
+export function makeGraph<A extends unknown[], R>(
+  name: string,
+  run: (...args: A) => R,
+): (...args: A) => Promise<Awaited<R>> {
+  if (typeof name !== "string" || !name.trim())
+    throw new GraphMistake(
+      'Give graph a name first, such as graph("Commit", async () => {})',
+    );
+  const wrapped = (...args: A): Promise<Awaited<R>> => {
+    const rehearsal = currentRehearsal();
+    if (rehearsal)
+      return rehearsal.graph(name, () => run(...args)) as Promise<Awaited<R>>;
+    return runAndLogGraph(name, args, () => run(...args)) as Promise<
+      Awaited<R>
+    >;
+  };
+  Object.defineProperty(wrapped, "length", { value: run.length });
+  Object.defineProperty(wrapped, "name", { value: name });
+  subgraphs.set(wrapped, name);
+  return wrapped;
+}
+
+export async function runAndLogGraph<T>(
+  name: string,
+  args: readonly unknown[],
+  run: () => T | Promise<T>,
+): Promise<T> {
+  const record: RunRecord = { id: ++lastRunId, facts: {} };
+  const parent = records.getStore()?.id;
+  logEvent({
+    event: "graph start",
+    graph: name,
+    id: record.id,
+    ...(parent !== undefined && { parent }),
+    args: args.map(toLoggable),
+  });
+  const start = performance.now();
+  const end = (ok: boolean) => {
+    logChangedRefs("graph end");
+    logEvent({
+      event: "graph end",
+      graph: name,
+      id: record.id,
+      ok,
+      ms: Math.round(performance.now() - start),
+    });
+  };
+  try {
+    const result = await records.run(record, run);
+    end(true);
+    return result;
+  } catch (error) {
+    end(false);
     throw error;
   }
 }

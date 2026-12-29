@@ -71,22 +71,19 @@ The reviewer gets the original request, or it could not notice missing work. The
 
 ### Branches
 
-- **Do not branch on an agent's prose.** `answer.includes("LGTM")` breaks when the wording changes. The checker cannot warn you either: it sees an empty answer, follows one side only, and still reports no mistakes. Branch on a command, on `ask`, or on a `step` that returns a checked value.
+- **Do not branch on an agent's prose.** `answer.includes("LGTM")` breaks when the wording changes. The checker cannot warn you either: it sees an empty answer, follows one side only, and still reports no mistakes. Branch on a command, on `ask`, on `decide`, or on a `step` that returns a checked value.
 - **Do not cut values out of an agent's prose either.** When code needs parts of the answer, such as a commit title and body, name them in `fields`: `const { title, details } = await agent(name, request, { fields: { title: "The subject line", details: "The body" } })`.
-- **When an agent must decide, have it write the decision to a file,** then read and validate that file in a `step`:
+- **When an agent must choose where the graph goes, use `decide`.** It returns one of the choices, typed as their union, and the checker follows each one:
 
   ```ts
-  const risk = await step(
-    "Read the risk",
-    async () => {
-      const value = (await Bun.file("risk.txt").text()).trim();
-      if (value !== "low" && value !== "high")
-        throw new Error(`risk.txt must hold low or high, not: ${value}`);
-      return value;
-    },
-    ["low", "high"],
-  );
+  const next = await decide("Where next?", findings, [
+    "Fix",
+    "Back to design",
+    "Finish",
+  ]);
   ```
+
+  The agent cannot answer anything else, and its short reason goes to the screen and the log, not to the graph. Nothing is added to the choices, so when it may be unable to choose, offer a way out such as `"Ask a person"`, and follow it with `ask`.
 
 - **List the example results of every `step` whose result you use.** The checker does not run step bodies. Without `cases` the result is `undefined` there, and only one side of a branch is drawn. For a list, give one with an item and an empty one: `[["a task"], []]`.
 
@@ -96,15 +93,20 @@ The reviewer gets the original request, or it could not notice missing work. The
 - **Keep state inside the graph function.** A counter at the top level of the file survives from one rehearsed path to the next, and the check fails with a misleading message about time or random numbers.
 - **Keep step names constant.** Steps that share a name share a box. A name built from a task title gives each run a different chart. Put the title in the request.
 
+### Parts
+
+- **Make a part that you reuse, or that runs alone, a `graph`.** `export const commit = graph("Commit", async () => { … })` is one box in the chart of every graph that calls it, with its steps drawn once on their own, and `dynast run commit` runs it alone. A plain helper function such as `pass` above is fine when its steps belong in the chart of the graph that calls it.
+- **Name each part once.** Graphs with the same name share a box, as steps do.
+
 ### Loops and failures
 
 - **Bound every loop that an agent drives,** and throw a message that says what still fails. Two to five attempts is usual, because an agent that failed three times on the same output rarely succeeds on the tenth. A loop that a person can leave needs no bound.
-- **There is no resume.** A graph that stops starts again from its first step. For long work, keep progress in files or commits, and export the later phases as graphs of their own, so that `dynast run implement` can pick up from there.
+- **There is no resume.** A graph that stops starts again from its first step. For long work, keep progress in files or commits, and make the later phases graphs of their own with `graph`, exported, so that `dynast run implement` can pick up from there.
 - **The chart does not show a `catch` around an agent.** The checker never makes a step throw, so test that path yourself. Often it is better not to catch: stopping is the right end for a graph that cannot continue.
 
 ### Parallel work
 
-- **Steps in `Promise.all` share the working directory.** Reading together is safe. Writers need separate places, such as a git worktree each, and a step that joins the results.
+- **Steps in `Promise.all` share the working directory.** Reading together is safe. Writers need separate places, such as a git worktree each, given to each agent as `cwd`, and a step that joins the results. The graph makes and removes the worktrees, and `sh` reaches one with `cd`.
 - **One failure ends all of them.** When a step in `Promise.all` throws and nothing catches it, Dynast stops the other steps and exits.
 
 ### People and cost

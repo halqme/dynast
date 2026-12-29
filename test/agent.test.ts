@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -222,4 +229,252 @@ test("another tool call still needs permission while an answer is awaited", asyn
   const { err, code } = await dynast(["run", "x"]);
   expect(code).toBe(1);
   expect(err).toContain("Allow? rm submit_answer");
+});
+
+function graphWithDecision(submission: { inputs: unknown[] }) {
+  return Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { decide } from "dynast";
+export default () => decide("Where next?", ${JSON.stringify(`submit ${JSON.stringify(submission)}`)}, ["Fix", "Stop"]);`,
+  );
+}
+
+function readEvents(): Record<string, unknown>[] {
+  const root = join(home, ".local/state/dynast", dir);
+  const [session = ""] = readdirSync(root);
+  return readFileSync(join(root, session, "events.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+test("decide returns the agent's choice, and shows and logs its reason without returning it", async () => {
+  await graphWithDecision({
+    inputs: [{ choice: "Fix", reason: "A test fails." }],
+  });
+  const { out, err, code } = await dynast(["run", "x"]);
+  expect({ out, code }).toEqual({ out: "Fix\n", code: 0 });
+  expect(err).toContain("Fix: A test fails.");
+  expect(err).toContain('"enum":["Fix","Stop"]');
+  expect(readEvents()).toContainEqual(
+    expect.objectContaining({
+      event: "step end",
+      name: "Where next?",
+      choice: "Fix",
+      reason: "A test fails.",
+    }),
+  );
+});
+
+test("decide turns down an answer that is not one of the choices, and the agent can choose again", async () => {
+  await graphWithDecision({
+    inputs: [
+      { choice: "Ask a person", reason: "Unsure." },
+      { choice: "Stop", reason: "Done." },
+    ],
+  });
+  const { out, err } = await dynast(["run", "x"]);
+  expect(out).toBe("Stop\n");
+  expect(err).toContain(
+    String.raw`choice must be exactly one of: \"Fix\", \"Stop\"`,
+  );
+});
+
+async function serveDecisions(answer: unknown, status = 200) {
+  const seen: { body: unknown; auth: string | null }[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      seen.push({
+        body: await request.json(),
+        auth: request.headers.get("authorization"),
+      });
+      return Response.json(answer, { status });
+    },
+  });
+  return { url: `http://localhost:${server.port}/v1/decisions`, seen, server };
+}
+
+const decisionAnswer = (choice: string) => ({
+  model: "small-judge-20261014",
+  answers: {
+    decision: {
+      type: "choice",
+      choice,
+      confidence: 0.875,
+      probabilities: { Fix: 0.875, Stop: 0.125 },
+    },
+  },
+  usage: { input_tokens: 10, output_tokens: 1 },
+});
+
+test("a role can be a decision model that speaks a Jev-compatible API, which gets the request as its state", async () => {
+  const { url, seen, server } = await serveDecisions(decisionAnswer("Fix"));
+  try {
+    await Bun.write(
+      join(dir, "dynast.config.ts"),
+      `import { decide, decisionModel } from "dynast";
+export const agents = { judge: decisionModel({ url: ${JSON.stringify(url)}, model: "small-judge", key: "secret" }) };
+export default () => decide("Where next?", "The tests fail", ["Fix", "Stop"], { role: "judge" });`,
+    );
+    const { out, err, code } = await dynast(["run", "x"]);
+    expect({ out, code }).toEqual({ out: "Fix\n", code: 0 });
+    expect(err).toContain("Fix (confidence 0.88)");
+    expect(seen).toEqual([
+      {
+        auth: "Bearer secret",
+        body: {
+          model: "small-judge",
+          state: "The tests fail",
+          questions: {
+            decision: {
+              type: "choice",
+              instructions: "Where next?",
+              criteria: { Fix: null, Stop: null },
+            },
+          },
+        },
+      },
+    ]);
+    expect(readEvents()).toContainEqual(
+      expect.objectContaining({
+        event: "step end",
+        role: "judge",
+        model: "small-judge",
+        choice: "Fix",
+        reason: null,
+        confidence: 0.875,
+      }),
+    );
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a decision model that names no choice, or fails, stops the step", async () => {
+  for (const [answer, status, reason] of [
+    [decisionAnswer("Maybe"), 200, "did not choose one of the choices"],
+    [{ detail: "bad key" }, 401, "answered 401"],
+  ] as const) {
+    const { url, server } = await serveDecisions(answer, status);
+    try {
+      await Bun.write(
+        join(dir, "dynast.config.ts"),
+        `import { decide, decisionModel } from "dynast";
+export default () => decide("Where next?", "", ["Fix", "Stop"], decisionModel({ url: ${JSON.stringify(url)}, model: "m", key: "k" }));`,
+      );
+      const { err, code } = await dynast(["run", "x"]);
+      expect(code).toBe(1);
+      expect(err).toContain(reason);
+    } finally {
+      server.stop(true);
+    }
+  }
+});
+
+test("a decision model needs no key, and its server need not give a confidence", async () => {
+  const { url, seen, server } = await serveDecisions({
+    answers: { decision: { choice: "Fix" } },
+  });
+  try {
+    await Bun.write(
+      join(dir, "dynast.config.ts"),
+      `import { decide, decisionModel } from "dynast";
+export default () => decide("Where next?", "", ["Fix", "Stop"], decisionModel({ url: ${JSON.stringify(url)}, model: "m" }));`,
+    );
+    const { out, err, code } = await dynast(["run", "x"]);
+    expect({ out, code }).toEqual({ out: "Fix\n", code: 0 });
+    expect(err).not.toContain("confidence");
+    expect(seen).toMatchObject([{ auth: null }]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a decision model has no default server or model", async () => {
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { decide, decisionModel } from "dynast";
+export default () => decide("Where next?", "", ["Fix", "Stop"], decisionModel({ key: "k" } as never));`,
+  );
+  const { err, code } = await dynast(["check"]);
+  expect(code).toBe(1);
+  expect(err).toContain("Give decisionModel the url of a server");
+});
+
+test("check does not look at DYNAST_AGENT", async () => {
+  await graph("x", "{}");
+  const { err, code } = await dynast(["check"], "acp:foo");
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
+});
+
+test("decide keeps the spaces of a choice, and turns down an empty reason", async () => {
+  const submission = {
+    inputs: [
+      { choice: "Fix ", reason: " " },
+      { choice: "Fix ", reason: "A test fails." },
+    ],
+  };
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { decide } from "dynast";
+export default async () => JSON.stringify(await decide("Where next?", ${JSON.stringify(`submit ${JSON.stringify(submission)}`)}, ["Fix ", "Stop"]));`,
+  );
+  const { out, err } = await dynast(["run", "x"]);
+  expect(out).toBe('"Fix "\n');
+  expect(err).toContain("reason must not be empty");
+});
+
+test("a step other than decide cannot use a role whose agent is a decision model", async () => {
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { agent, decisionModel } from "dynast";
+export const agents = { judge: decisionModel({ url: "http://localhost/", model: "m" }) };
+export default () => agent("Work", "", { role: "judge" });`,
+  );
+  const { err, code } = await dynast(["check"]);
+  expect(code).toBe(1);
+  expect(err).toContain('The role "judge" has a decision model');
+});
+
+test("the agent works in the folder of dynast.config.ts, or in cwd, which is relative to it", async () => {
+  mkdirSync(join(dir, "trees/left"), { recursive: true });
+  mkdirSync(join(dir, "sub"));
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { agent } from "dynast";
+export default async () => [await agent("here", "cwd"), await agent("there", "cwd", { cwd: "trees/left" })].join(" ");`,
+  );
+  const child = Bun.spawn([...program, "run", "x"], {
+    cwd: join(dir, "sub"),
+    env: { ...process.env, DYNAST_AGENT: stub, HOME: home },
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  expect(await new Response(child.stdout).text()).toBe(
+    `${dir} ${join(dir, "trees/left")}\n`,
+  );
+  expect(readEvents()).toContainEqual(
+    expect.objectContaining({
+      event: "agent",
+      cwd: join(dir, "trees/left"),
+    }),
+  );
+});
+
+test("a launch you write gets the step's folder as an absolute path", async () => {
+  mkdirSync(join(home, "tree"));
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { agent } from "dynast";
+export default () => agent("a", "", { cwd: "~/tree", launch: async (_, tools) => tools?.cwd ?? "none" });`,
+  );
+  expect((await dynast(["run", "x"])).out).toBe(`${join(home, "tree")}\n`);
+});
+
+test("a cwd that is not a folder stops the step before the agent starts", async () => {
+  await graph("cwd", `{ cwd: "nowhere" }`);
+  const { err, code } = await dynast(["run", "x"]);
+  expect(code).toBe(1);
+  expect(err).toContain("There is no folder nowhere for the agent to work in");
 });
