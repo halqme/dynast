@@ -252,6 +252,7 @@ async function inTerminal(
   }
   const code = await child.exited;
   return {
+    raw: screen,
     screen: Bun.stripANSI(screen),
     left: leftOnScreen(screen),
     statuses: statusesIn(screen),
@@ -442,6 +443,32 @@ test("in a terminal, run without a request writes one over several lines", async
   expect(screen).toContain("fix:line one\r\nline two");
   expect(statuses).toEqual(["blocked/question: Write a request", "done"]);
 });
+
+test("a question after the composer still takes keys", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { ask } from "dynast";
+export default async (r) => r + ":" + (await ask("q", ["a", "b"]));`,
+  );
+  const { screen, code } = await inTerminal(
+    ["run"],
+    [
+      ["Meta+Enter to send", "hi\x1b\r"],
+      ["Enter to choose", "\x1b[B\r"],
+    ],
+  );
+  expect(code).toBe(0);
+  expect(screen).toContain("hi:b");
+});
+
+test.each([["hi\x1b\r"], ["\x03\x03"]])(
+  "leaving the composer with %p keeps what was on screen before it",
+  async (keys) => {
+    await put("dynast.config.ts", graphs);
+    const { raw } = await inTerminal(["run"], keys, "Meta+Enter to send");
+    expect(raw).not.toMatch(/\x1b\[[23]J/);
+  },
+);
 
 test("the composer shows the graphs, and the steps the chosen one takes", async () => {
   await put(
