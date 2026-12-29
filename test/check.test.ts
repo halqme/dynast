@@ -35,7 +35,7 @@ async function check(body: string, args: string[] = []) {
 
 function arrows(diagram: string) {
   const names = new Map<string, string>();
-  for (const [, id, name] of diagram.matchAll(/(n\d+)(?:\(\[|\[)"(.*?)"/g))
+  for (const [, id, name] of diagram.matchAll(/(n\d+)(?:\(\[|\[|\{\{)"(.*?)"/g))
     names.set(id!, name!);
   return [
     ...diagram.matchAll(
@@ -207,6 +207,16 @@ test("files can be named", async () => {
   expect(arrows).toEqual(["b -[ok: true / false]-> End", "other -[]-> b"]);
 });
 
+test("a question to a person is a hexagon, and other steps are boxes", async () => {
+  const { out } = await check(`
+export default async () => {
+  const wish = await ask("What next?", [], "Write it");
+  await agent("Do it", wish);
+};`);
+  expect(out).toContain('{{"What next?"}}');
+  expect(out).toContain('["Do it"]');
+});
+
 test("an answer in fields is an object with empty texts, so code that uses it is followed", async () => {
   const { arrows, code } = await check(`
 export default async () => {
@@ -348,8 +358,9 @@ export async function stuck() { while (true) await sh("true"); }`,
   });
   const out = stdout.toString();
   expect(out).not.toContain("flowchart");
-  for (const box of ["release", 'Push "main"?', "git push", "End"])
+  for (const box of ["release", "git push", "End"])
     expect(out).toMatch(new RegExp(`│ +${RegExp.escape(box)} +│`));
+  expect(out).toMatch(/< +Push "main"\? +>/);
   expect(stderr.toString()).toContain("error: ");
   expect(exitCode).toBe(1);
 });

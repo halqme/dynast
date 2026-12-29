@@ -1,4 +1,7 @@
-export type FlowNode = { kind: "entry" | "step" | "end"; label: string };
+export type FlowNode = {
+  kind: "entry" | "step" | "question" | "end";
+  label: string;
+};
 export type Edge = {
   from: FlowNode;
   answer: string;
@@ -15,7 +18,9 @@ export function drawFlowchart(edges: Edge[]): string {
     const id = `n${ids.size}`;
     ids.set(key, id);
     const label = `"${escape(node.label)}"`;
-    return node.kind === "step" ? `${id}[${label}]` : `${id}([${label}])`;
+    if (node.kind === "step") return `${id}[${label}]`;
+    if (node.kind === "question") return `${id}{{${label}}}`;
+    return `${id}([${label}])`;
   };
 
   const arrows = new Map<

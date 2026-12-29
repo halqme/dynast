@@ -114,7 +114,7 @@ So a clean result means that the followed paths run. When a branch is missing fr
 
 Errors give exit code 1. Notes do not.
 
-In the chart, a label such as `ok: false (visit 4)` means that the edge is first taken on the fourth visit to that box. That is how a retry limit shows. `Stops: …` is a `throw` with its message.
+In the chart, a question to a person is a hexagon, `{{"…"}}` in Mermaid, and `dynast view` draws it with `<` and `>` at its sides. A label such as `ok: false (visit 4)` means that the edge is first taken on the fourth visit to that box. That is how a retry limit shows. `Stops: …` is a `throw` with its message.
 
 ## Commands
 

@@ -81,9 +81,7 @@ async function explore(graph: Graph, name: string) {
     trace.visits.forEach((visit, i) => {
       let isNew = false;
       for (const from of visit.from) {
-        isNew =
-          addEdge(edges, name, from, { kind: "step", label: visit.name }) ||
-          isNew;
+        isNew = addEdge(edges, name, from, boxFor(visit)) || isNew;
       }
       for (let index = 0; index < Math.max(visit.cases.length, 1); index++) {
         const key = JSON.stringify([visit.name, index]);
@@ -274,6 +272,10 @@ function enter({ now, random }: World): () => void {
   };
 }
 
+function boxFor({ name, answeredBy }: Visit): FlowNode {
+  return { kind: answeredBy === "person" ? "question" : "step", label: name };
+}
+
 function addEdge(
   edges: Map<string, Edge>,
   graph: string,
@@ -281,9 +283,7 @@ function addEdge(
   to: FlowNode,
 ): boolean {
   const from: FlowNode =
-    source === "entry"
-      ? { kind: "entry", label: graph }
-      : { kind: "step", label: source.name };
+    source === "entry" ? { kind: "entry", label: graph } : boxFor(source);
   const answer =
     source === "entry" ? "" : describeCase(source.cases, source.choice);
   const nth = source === "entry" ? 1 : source.nth;
