@@ -461,6 +461,22 @@ export default async (r) => r + ":" + (await ask("q", ["a", "b"]));`,
   expect(screen).toContain("hi:b");
 });
 
+test("after the composer, a graph has the real clock and shows why it failed", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { step } from "dynast";
+export default async function fix() { await step("a", () => {}); throw new Error("gave up in " + new Date().getFullYear()); }
+export async function review() { await step("b", () => {}); await step("c", () => {}); }`,
+  );
+  const { screen, code } = await inTerminal(
+    ["run"],
+    "hi\x1b\r",
+    "Meta+Enter to send",
+  );
+  expect(code).toBe(1);
+  expect(screen).toContain(`gave up in ${new Date().getFullYear()}`);
+});
+
 test.each([["hi\x1b\r"], ["\x03\x03"]])(
   "leaving the composer with %p keeps what was on screen before it",
   async (keys) => {

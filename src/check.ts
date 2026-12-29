@@ -158,7 +158,16 @@ function nextPlan(
   return undefined;
 }
 
-async function rehearse(
+let rehearsing: Promise<unknown> = Promise.resolve();
+
+/** Rehearsals take turns, because each one replaces the global clock, random numbers, and console. */
+function rehearse(graph: Graph, plan: Plan, world: World): Promise<Trace> {
+  const trace = rehearsing.then(() => rehearseAlone(graph, plan, world));
+  rehearsing = trace.catch(() => {});
+  return trace;
+}
+
+async function rehearseAlone(
   graph: Graph,
   plan: Plan,
   world: World,

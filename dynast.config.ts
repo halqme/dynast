@@ -23,9 +23,12 @@ export default async function change(request: string) {
 export async function propose(request: string) {
   requireRequest(request);
   await agreeOnProposal(request);
-  return change(
+  const result = await change(
     `${request}\n\nA person approved ${PROPOSAL} and the mockups beside it as the shape of the result. Read them first, and build what they show. Where they differ from the request above, they win. The mockups are throwaway, so write the real code to the standard of this repository. Do not edit ${MOCKUPS}.`,
   );
+  // A run that stopped earlier keeps its proposal, so that the next one can resume it.
+  await clearProposal("Clear the finished proposal");
+  return result;
 }
 
 export async function review(request?: string, start?: string) {
@@ -100,9 +103,7 @@ ${request}`,
 }
 
 async function draftProposal(request: string, rules: string) {
-  await step("Clear the last proposal", async () => {
-    await Bun.$`rm -rf ${MOCKUPS}`;
-  });
+  await clearProposal("Clear the last proposal");
   await agent(
     "Propose the result",
     `Someone made the request below, and it may be vague. Before any real work, show them what they would get, so that they can correct it.
@@ -112,6 +113,12 @@ ${rules}
 ${request}`,
     opus,
   );
+}
+
+function clearProposal(name: string) {
+  return step(name, async () => {
+    await Bun.$`rm -rf ${MOCKUPS}`;
+  });
 }
 
 function hasProposal() {
