@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "A thin runtime for running graphs of agents, written in TypeScript",
+  "license": "MIT",
   "bin": {
     "dynast": "src/main.ts"
   },
