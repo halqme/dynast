@@ -174,13 +174,13 @@ Each start of `dynast run`, `dynast chat`, or `dynast once` is a session, with a
 
 ```text
 ~/.local/state/dynast/<project>/<time>-<id>/
-  events.jsonl       The session, each graph's and step's start and end, and changes of refs
+  events.jsonl       The session, each graph's and step's start and end, waits for a person, and changes of refs
   chat.md            The whole conversation, when there was a chat
   output.log         Everything that agents and commands wrote
   dynast.config.ts   A copy, when it differs from the last commit
 ```
 
-The folder is under `XDG_STATE_HOME` instead, when it is set. `<project>` is the path of the folder that holds `dynast.config.ts`, or else of the folder where Dynast started. Each step's start is written as it starts, so a run that crashed shows where it stopped. Its end has whether it failed, how long it took, the answer of a question, and for an agent, the role, the command, and where that came from. Steps have numbers, so ones with the same name, or that run in parallel, stay apart. In a Git repository the session also holds HEAD, the last commit that changed `dynast.config.ts`, and whether anything is uncommitted. A log that cannot be written does not stop the run, and old logs are not deleted.
+The folder is under `XDG_STATE_HOME` instead, when it is set. `<project>` is the path of the folder that holds `dynast.config.ts`, or else of the folder where Dynast started. Each step's start is written as it starts, so a run that crashed shows where it stopped. When a question or an agent's permission request is shown, and when that wait ends, is written too, so a program that follows the file can tell that the run waits for a person. A step's end has whether it failed, how long it took, the answer of a question, and for an agent, the role, the command, and where that came from. Steps have numbers, so ones with the same name, or that run in parallel, stay apart. In a Git repository the session also holds HEAD, the last commit that changed `dynast.config.ts`, and whether anything is uncommitted. A log that cannot be written does not stop the run, and old logs are not deleted.
 
 To see in the log how a graph went, such as how often a loop ran, keep the value in a `ref`:
 

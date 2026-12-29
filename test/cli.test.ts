@@ -1274,6 +1274,155 @@ export default async () => { await step("fine", () => {}); await step("dies", ()
     ]);
   });
 
+  const waits = () =>
+    readEvents()
+      .filter((each) => each.event.startsWith("wait"))
+      .map(({ time: _, ...rest }) => rest);
+  const stepNamed = (name: string) =>
+    readEvents().find(
+      (each) => each.event === "step start" && each.name === name,
+    )?.step;
+
+  test("a question is logged with its choices and field while it waits, and then its answer", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { ask } from "dynast";
+export default async () => {
+  await ask("Go?", ["Yes", "No"]);
+  await ask("Right?", ["Approve"], "What to change");
+};`,
+    );
+    await dynast(["run", "x"], { stdin: "maybe\n2\nshorter\n" });
+    const go = stepNamed("Go?");
+    const right = stepNamed("Right?");
+    expect(go).toBeNumber();
+    expect(waits()).toEqual([
+      {
+        event: "wait start",
+        step: go,
+        kind: "question",
+        text: "Go?",
+        choices: ["Yes", "No"],
+      },
+      { event: "wait end", step: go, answer: "No" },
+      {
+        event: "wait start",
+        step: right,
+        kind: "question",
+        text: "Right?",
+        choices: ["Approve"],
+        field: "What to change",
+      },
+      { event: "wait end", step: right, answer: "shorter" },
+    ]);
+  });
+
+  test("parallel permission requests are logged one at a time, each with its own step", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { agent } from "dynast";
+export default async () => {
+  await Promise.all(["A", "B"].map((name) => agent(name, "permit " + name)));
+};`,
+    );
+    const { code } = await dynast(["run", "x"], {
+      agent: stub,
+      stdin: "Allow\nDeny\n",
+    });
+    expect(code).toBe(0);
+    const logged = waits();
+    const names = logged[0]?.text === "Allow? toolA" ? ["A", "B"] : ["B", "A"];
+    expect(logged).toEqual(
+      names.flatMap((name, i) => [
+        {
+          event: "wait start",
+          step: stepNamed(name),
+          kind: "permission",
+          text: `Allow? tool${name}`,
+          choices: ["Allow", "Deny", "Always allow"],
+        },
+        {
+          event: "wait end",
+          step: stepNamed(name),
+          answer: ["Allow", "Deny"][i],
+        },
+      ]),
+    );
+  });
+
+  test("a permission request that the agent withdraws is logged as cancelled", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { agent } from "dynast";
+export default () => agent("a", "elsewhere");`,
+    );
+    const child = Bun.spawn([...program, "run", "x"], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        DYNAST_AGENT: stub,
+        XDG_STATE_HOME: join(dir, "state"),
+      },
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    expect(await child.exited).toBe(0);
+    expect(waits()).toEqual([
+      expect.objectContaining({ event: "wait start", kind: "permission" }),
+      { event: "wait end", step: stepNamed("a"), cancelled: true },
+    ]);
+  });
+
+  test("only the question on screen is logged, at once, and an interrupt cancels it", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { ask } from "dynast";
+export default () => Promise.all([ask("q1", ["a"]), ask("q2", ["a"])]);`,
+    );
+    const child = Bun.spawn([...program, "run", "x"], {
+      cwd: dir,
+      env: { ...process.env, XDG_STATE_HOME: join(dir, "state") },
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    let shown = "";
+    for await (const chunk of child.stderr) {
+      shown += new TextDecoder().decode(chunk);
+      if (shown.includes("> ")) break;
+    }
+    const started = {
+      event: "wait start",
+      step: stepNamed("q1"),
+      kind: "question",
+      text: "q1",
+      choices: ["a"],
+    };
+    expect(waits()).toEqual([started]);
+    child.kill("SIGINT");
+    expect(await child.exited).toBe(130);
+    expect(waits()).toEqual([
+      started,
+      { event: "wait end", step: stepNamed("q1"), cancelled: true },
+    ]);
+    expect(readEvents().at(-1)).toMatchObject({ event: "end", code: 130 });
+  });
+
+  test("a question that stdin closes on is logged as cancelled", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { ask } from "dynast";
+export default () => ask("q", ["a"]);`,
+    );
+    expect((await dynast(["run", "x"])).code).toBe(1);
+    expect(waits().at(-1)).toEqual({
+      event: "wait end",
+      step: stepNamed("q"),
+      cancelled: true,
+    });
+  });
+
   test("once outside a project logs under the folder it ran in, and view and check leave no log", async () => {
     await put("agent", `#!/bin/sh\necho answered`);
     mkdirSync(join(dir, "elsewhere"));

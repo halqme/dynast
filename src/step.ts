@@ -128,6 +128,10 @@ export function noteStep(event: string, facts: Record<string, unknown>): void {
   logEvent({ event, step: record.id, ...facts });
 }
 
+export function currentStepId(): number | undefined {
+  return records.getStore()?.id;
+}
+
 export function isNotOk(result: unknown): boolean {
   return (
     typeof result === "object" &&

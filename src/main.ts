@@ -11,7 +11,7 @@ import { killAllTrees } from "./process.ts";
 import { abandonSteps, setDetail } from "./progress.ts";
 import { runAndLogGraph, subgraphName } from "./step.ts";
 import { skillList, skills } from "./skills.ts";
-import { showOutcome } from "./terminal.ts";
+import { cancelWait, showOutcome } from "./terminal.ts";
 
 class UserFacingError extends Error {}
 
@@ -418,6 +418,7 @@ function isDeliberate(error: unknown): error is Error {
 }
 
 function finish(code: number): never {
+  cancelWait();
   logEvent({ event: "end", code });
   killAllTrees();
   process.exit(code);

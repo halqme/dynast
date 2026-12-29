@@ -49,7 +49,8 @@ answer of an agent or the last lines of a command that failed. Elsewhere, such a
 Log: each start of run, chat, or once keeps a session folder, also in a pipe and with --verbose or
 --quiet. It is ~/.local/state/dynast/<project>/<time>-<id>/, or under XDG_STATE_HOME if that is set,
 where <project> is the folder of dynast.config.ts, or else this folder. It holds:
-  events.jsonl       The session and its Git commit, each step's start and end, and changes of refs
+  events.jsonl       The session and its Git commit, each step's start and end,
+                     waits for a person, and changes of refs
   chat.md            The conversation, when there was a chat
   output.log         All output of agents and commands
   dynast.config.ts   A copy, when it differs from the last commit

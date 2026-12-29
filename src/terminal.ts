@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
-import { logText } from "./log.ts";
+import { logEvent, logText } from "./log.ts";
 import { type BlockedOn, statusReport } from "./status.ts";
+import { currentStepId } from "./step.ts";
 import { formatDuration, isStyled, oneLine, paint } from "./style.ts";
 
 let lines: AsyncIterator<string> | undefined;
@@ -11,6 +12,7 @@ let latestStep: string | undefined;
 let hasReportedStatus = false;
 let liveLines: readonly string[] = [];
 let liveIsDrawn = false;
+let wait: { step?: number } | undefined;
 
 export function showProgress(text: string): void {
   if (heldProgress) heldProgress.push(text);
@@ -130,6 +132,31 @@ export function question<T extends string>(
   return answer;
 }
 
+function startWait(
+  text: string,
+  choices: readonly string[],
+  kind: BlockedOn,
+  field?: string,
+): void {
+  wait = { step: currentStepId() };
+  logEvent({ event: "wait start", ...wait, kind, text, choices, field });
+}
+
+function endWait(answer: string | undefined): void {
+  if (!wait) return;
+  logEvent({
+    event: "wait end",
+    ...wait,
+    ...(answer === undefined ? { cancelled: true } : { answer }),
+  });
+  wait = undefined;
+}
+
+/** Logs that the question on screen, if there is one, gets no answer because Dynast exits. */
+export function cancelWait(): void {
+  endWait(undefined);
+}
+
 async function read<T extends string>(
   text: string,
   choices: readonly T[],
@@ -148,14 +175,17 @@ async function read<T extends string>(
   const heading = isStyled()
     ? `\n${setTitle("Waiting for you")}\x07${paint(["bold", "yellow"], `? ${text}`)}`
     : `▶ ${text}`;
+  startWait(text, choices, kind, field);
+  let answer: T | undefined;
   try {
-    const answer = canPick()
+    answer = canPick()
       ? await pick(heading, choices, cancelled.promise, field)
       : await readAnswerLine(heading, text, choices, cancelled.promise, field);
     if (answer === undefined) process.stderr.write("(answered elsewhere)\n");
     logText(`? ${text}\n❯ ${answer ?? "(answered elsewhere)"}`);
     return answer;
   } finally {
+    endWait(answer);
     signal?.removeEventListener("abort", cancel);
     const rest = heldProgress.join("");
     heldProgress = undefined;
