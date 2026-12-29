@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,12 @@ const program = bin
 const NO_REPLY = Symbol("no reply");
 const stub = `${process.execPath} ${join(import.meta.dir, "acp-stub.ts")}`;
 
+let state: string;
+beforeEach(() => {
+  state = mkdtempSync(join(tmpdir(), "dynast-state-"));
+});
+afterEach(() => rmSync(state, { recursive: true, force: true }));
+
 async function dynast(
   args: string[],
   answers: (string | typeof NO_REPLY)[] = [],
@@ -18,7 +24,7 @@ async function dynast(
 ) {
   const child = Bun.spawn([...program, ...args], {
     cwd,
-    env: { ...process.env, DYNAST_AGENT: launch },
+    env: { ...process.env, DYNAST_AGENT: launch, XDG_STATE_HOME: state },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",

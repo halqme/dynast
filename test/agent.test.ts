@@ -27,10 +27,18 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+/** Without XDG_STATE_HOME, the session logs go under the temporary home. */
+const env = (agent = stub) => ({
+  ...process.env,
+  DYNAST_AGENT: agent,
+  HOME: home,
+  XDG_STATE_HOME: undefined,
+});
+
 async function dynast(args: string[], agent = stub) {
   const child = Bun.spawn([...program, ...args], {
     cwd: dir,
-    env: { ...process.env, DYNAST_AGENT: agent, HOME: home },
+    env: env(agent),
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -447,7 +455,7 @@ export default async () => [await agent("here", "cwd"), await agent("there", "cw
   );
   const child = Bun.spawn([...program, "run", "x"], {
     cwd: join(dir, "sub"),
-    env: { ...process.env, DYNAST_AGENT: stub, HOME: home },
+    env: env(),
     stdout: "pipe",
     stderr: "ignore",
   });
