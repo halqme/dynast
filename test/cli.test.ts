@@ -482,7 +482,8 @@ test.each([["hi\x1b\r"], ["\x03\x03"]])(
   async (keys) => {
     await put("dynast.config.ts", graphs);
     const { raw } = await inTerminal(["run"], keys, "Meta+Enter to send");
-    expect(raw).not.toMatch(/\x1b\[[23]J/);
+    expect(raw).not.toContain("\x1b[2J");
+    expect(raw).not.toContain("\x1b[3J");
   },
 );
 
