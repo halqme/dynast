@@ -13,7 +13,7 @@ const stub = `${process.execPath} ${join(import.meta.dir, "acp-stub.ts")}`;
 async function dynast(
   args: string[],
   answers: (string | typeof NO_REPLY)[] = [],
-  launch = `acp:${stub}`,
+  launch = stub,
   cwd?: string,
 ) {
   const child = Bun.spawn([...program, ...args], {
@@ -104,9 +104,9 @@ export default async () =>
 });
 
 test.each([
-  ["refuse", `acp:${stub}`, "refusal"],
-  ["crash", `acp:${stub}`, "why it broke"],
-  ["work", "acp:no-such-agent", "no-such-agent"],
+  ["refuse", stub, "refusal"],
+  ["crash", stub, "why it broke"],
+  ["work", "no-such-agent", "no-such-agent"],
 ])(
   "%s: an unfinished turn exits 1 with the reason",
   async (request, launch, reason) => {

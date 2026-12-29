@@ -24,3 +24,5 @@ export async function runStep<T>(
   if (rehearsal) return (await rehearsal(name, cases, answeredBy)) as T;
   return run();
 }
+
+export class GraphMistake extends Error {}

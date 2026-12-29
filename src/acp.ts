@@ -2,10 +2,12 @@ import {
   client,
   methods,
   ndJsonStream,
+  type McpServer as AcpMcpServer,
   PROTOCOL_VERSION,
   type PermissionOption,
   type StopReason,
 } from "@agentclientprotocol/sdk";
+import type { McpServer } from "./index.ts";
 import { trackProcessTree } from "./process.ts";
 import { stepOutput } from "./progress.ts";
 import { question } from "./terminal.ts";
@@ -24,13 +26,28 @@ export type Session = {
   prompt(text: string): Promise<{ stopReason: StopReason; answer: string }>;
   /** Asks the agent to stop the turn in progress, which then ends with "cancelled". */
   cancel(): void;
-  chooseMode(ids: readonly string[]): Promise<boolean>;
   close(): void;
 };
+
+function toAcp(mcp: Record<string, McpServer>): AcpMcpServer[] {
+  const pairs = (record: Record<string, string> = {}) =>
+    Object.entries(record).map(([name, value]) => ({ name, value }));
+  return Object.entries(mcp).map(([name, server]) =>
+    "url" in server
+      ? { type: "http", name, url: server.url, headers: pairs(server.headers) }
+      : {
+          name,
+          command: server.command,
+          args: server.args ?? [],
+          env: pairs(server.env),
+        },
+  );
+}
 
 export async function openSession(
   command: string[],
   events: SessionEvents,
+  mcp: Record<string, McpServer> = {},
 ): Promise<Session> {
   const child = Bun.spawn(command, {
     stdin: "pipe",
@@ -113,18 +130,25 @@ export async function openSession(
     killAgent();
   };
   let sessionId: string;
-  let modes: readonly string[];
   try {
-    await agent.request(methods.agent.initialize, {
-      protocolVersion: PROTOCOL_VERSION,
-      clientInfo: { name: "dynast", version: "0" },
-    });
+    const { agentCapabilities } = await agent.request(
+      methods.agent.initialize,
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        clientInfo: { name: "dynast", version: "0" },
+      },
+    );
+    const mcpServers = toAcp(mcp);
+    const overHttp = mcpServers.find((server) => "url" in server);
+    if (overHttp && !agentCapabilities?.mcpCapabilities?.http)
+      throw new Error(
+        `It does not take MCP servers over HTTP, such as "${overHttp.name}". Give it one with a command instead`,
+      );
     const session = await agent.request(methods.agent.session.new, {
       cwd: process.cwd(),
-      mcpServers: [],
+      mcpServers,
     });
     sessionId = session.sessionId;
-    modes = session.modes?.availableModes.map((mode) => mode.id) ?? [];
   } catch (error) {
     close();
     throw await explain(error);
@@ -149,12 +173,6 @@ export async function openSession(
         .notify(methods.agent.session.cancel, { sessionId })
         .catch(() => {});
     },
-    async chooseMode(ids) {
-      const modeId = ids.find((id) => modes.includes(id));
-      if (modeId === undefined) return false;
-      await agent.request(methods.agent.session.setMode, { sessionId, modeId });
-      return true;
-    },
     close,
   };
 }
@@ -162,22 +180,27 @@ export async function openSession(
 export async function connect(
   command: string[],
   request: string,
+  mcp: Record<string, McpServer>,
 ): Promise<string> {
   const output = stepOutput();
-  const session = await openSession(command, {
-    prose: (text) => output.prose(text),
-    tool: (id, title) => output.tool(id, title),
-    async permission(title, options, signal) {
-      output.endProse();
-      const chosen = await question(
-        `Allow? ${title}`,
-        options.map((option) => option.name),
-        "permission",
-        signal,
-      );
-      return options.find((option) => option.name === chosen)?.optionId;
+  const session = await openSession(
+    command,
+    {
+      prose: (text) => output.prose(text),
+      tool: (id, title) => output.tool(id, title),
+      async permission(title, options, signal) {
+        output.endProse();
+        const chosen = await question(
+          `Allow? ${title}`,
+          options.map((option) => option.name),
+          "permission",
+          signal,
+        );
+        return options.find((option) => option.name === chosen)?.optionId;
+      },
     },
-  });
+    mcp,
+  );
   try {
     const { stopReason, answer } = await session.prompt(request);
     if (stopReason !== "end_turn")

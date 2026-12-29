@@ -12,7 +12,6 @@ import { skillList, skills } from "./skills.ts";
 import { showOutcome } from "./terminal.ts";
 
 const GRAPH_FILE = "dynast.config.ts";
-const MODE_THAT_ASKS_FIRST = "default";
 
 class UserFacingError extends Error {}
 
@@ -69,8 +68,12 @@ function choose(
   );
 }
 
-async function askAgent(request: string) {
-  const answer = await dynast.agent("Ask the agent", request);
+async function askAgent(request: string, command = defaultAgent()) {
+  const answer = await dynast.agent(
+    "Ask the agent",
+    request,
+    dynast.acp(command),
+  );
   const alreadyOnScreen = process.stdout.isTTY && process.stderr.isTTY;
   if (!alreadyOnScreen) await Bun.write(Bun.stdout, `${answer}\n`);
 }
@@ -83,40 +86,136 @@ function canCompose(): boolean {
 }
 
 async function composeForAgent() {
+  const command = defaultAgent();
   const { compose } = await import("./composer.ts");
   const composed = await compose([{ label: "an agent" }]);
-  if (composed === undefined) return quit();
-  return askAgent(composed.request);
+  if (composed?.kind !== "send") return quit();
+  return askAgent(composed.request, command);
 }
 
-function listGraphs(graphs: Map<string, Graph>) {
+type Destination = {
+  label: string;
+  name?: string;
+  isDefault: boolean;
+  steps: () => Promise<readonly string[]>;
+  start: (request: string) => Promise<unknown>;
+};
+
+function listGraphs(graphs: Map<string, Graph>): Destination[] {
   return [...graphs]
     .sort(([a], [b]) => (a === "default" ? -1 : b === "default" ? 1 : 0))
-    .map(([name, graph]) => ({
-      graph,
-      isDefault: name === "default",
-      label: name === "default" ? `${graph.name || "default"} (default)` : name,
-    }));
-}
-
-async function composeForGraph(graphs: Map<string, Graph>): Promise<unknown> {
-  const { compose } = await import("./composer.ts");
-  const listed = listGraphs(graphs);
-  const targets = await Promise.all(
-    listed.map(async ({ label, graph }) => ({
-      label,
-      steps: await route(graph),
-    })),
-  );
-  const composed = await compose(targets);
-  if (composed === undefined) return quit();
-  return (listed[composed.target] as (typeof listed)[number]).graph(
-    composed.request,
-  );
+    .map(([name, graph]) => {
+      const isDefault = name === "default";
+      let steps: Promise<readonly string[]> | undefined;
+      return {
+        label: isDefault ? `${graph.name || "default"} (default)` : name,
+        name: isDefault ? graph.name || "default" : name,
+        isDefault,
+        steps: () => (steps ??= route(graph)),
+        start: async (request) => graph(request),
+      };
+    });
 }
 
 async function printResult(result: unknown) {
   if (typeof result === "string") await Bun.write(Bun.stdout, `${result}\n`);
+}
+
+function reasonFor(error: unknown): string {
+  return isDeliberate(error) ? error.message : Bun.inspect(error);
+}
+
+async function runAndStay(destination: Destination, request: string) {
+  try {
+    await printResult(await destination.start(request));
+    showOutcome("done");
+  } catch (error) {
+    abandonSteps();
+    const reason = reasonFor(error);
+    logText(reason);
+    console.error(reason);
+    showOutcome("error");
+  }
+}
+
+type Next =
+  | { mode: "write"; draft: string; target: number }
+  | { mode: "chat"; draft: string; send: boolean };
+
+async function writeAndRun(first: Next["mode"]): Promise<never> {
+  const file = findGraphFile();
+  let command = first === "chat" || !file ? defaultAgent() : undefined;
+  if (!file && first === "write")
+    console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
+  const destinations: Destination[] = file
+    ? listGraphs(await loadGraphs(file))
+    : [
+        {
+          label: "an agent",
+          isDefault: true,
+          steps: async () => [],
+          start: (request) => askAgent(request, command),
+        },
+      ];
+  const [{ compose }, { chat }, { openSession }] = await Promise.all([
+    import("./composer.ts"),
+    import("./chat.ts"),
+    import("./acp.ts"),
+  ]);
+  let next: Next =
+    first === "chat"
+      ? { mode: "chat", draft: "", send: false }
+      : { mode: "write", draft: "", target: 0 };
+  while (true) {
+    if (next.mode === "chat") {
+      try {
+        command ??= defaultAgent();
+      } catch (error) {
+        console.error(reasonFor(error));
+        next = { mode: "write", draft: next.draft, target: 0 };
+        continue;
+      }
+      const agentCommand = command;
+      const ended = await chat({
+        agentName: agentCommand,
+        open: (events) => openSession(agentCommand.trim().split(/\s+/), events),
+        usual: file ? destinations.find((each) => each.isDefault) : undefined,
+        others: file ? destinations.filter((each) => !each.isDefault) : [],
+        hasGraphs: file !== undefined,
+        draft: next.draft,
+        send: next.send,
+      });
+      if (ended === undefined) return quit();
+      const target = Math.max(
+        0,
+        destinations.findIndex((each) => each === ended.target),
+      );
+      if (ended.kind === "write") {
+        next = { mode: "write", draft: ended.text, target };
+        continue;
+      }
+      await runAndStay(destinations[target] as Destination, ended.request);
+      next = { mode: "write", draft: "", target };
+      continue;
+    }
+    const routes = await Promise.all(destinations.map((each) => each.steps()));
+    const composed = await compose(
+      destinations.map(({ label, name }, i) => ({
+        label,
+        name,
+        steps: routes[i],
+      })),
+      { draft: next.draft, target: next.target, chat: true },
+    );
+    if (composed === undefined) return quit();
+    if (composed.kind === "chat") {
+      next = { mode: "chat", draft: composed.draft, send: composed.send };
+      continue;
+    }
+    const destination = destinations[composed.target] as Destination;
+    await runAndStay(destination, composed.request);
+    next = { mode: "write", draft: "", target: composed.target };
+  }
 }
 
 async function startChat(words: string[]) {
@@ -128,64 +227,24 @@ async function startChat(words: string[]) {
     throw new UserFacingError(
       "dynast chat needs a terminal for stdin, stdout, and stderr",
     );
-  const agent = defaultAgent();
-  if (agent.protocol !== "acp")
-    throw new UserFacingError(
-      `dynast chat needs an agent that speaks ACP, because it keeps a conversation. DYNAST_AGENT names "${agent.command}", which answers once. Name an ACP agent as "acp:<command>"`,
-    );
-  const file = findGraphFile();
-  const listed = file ? listGraphs(await loadGraphs(file)) : [];
-  const targets = listed.map(({ label, graph, isDefault }) => ({
-    label,
-    isDefault,
-    graph,
-    steps: () => route(graph),
-  }));
-  const [{ chat }, { openSession }] = await Promise.all([
-    import("./chat.ts"),
-    import("./acp.ts"),
-  ]);
-  const handover = await chat({
-    agentName: agent.command,
-    async open(events) {
-      const session = await openSession(
-        agent.command.trim().split(/\s+/),
-        events,
-      );
-      await session.chooseMode([MODE_THAT_ASKS_FIRST]);
-      return session;
-    },
-    usual: targets.find((target) => target.isDefault),
-    others: targets.filter((target) => !target.isDefault),
-    hasGraphs: file !== undefined,
-  });
-  if (handover === undefined) return quit();
-  const chosen = targets.find((target) => target === handover.target);
-  if (chosen === undefined) return askAgent(handover.request);
-  await printResult(await chosen.graph(handover.request));
+  await writeAndRun("chat");
 }
 
 async function run(words: string[]) {
+  if (words.length === 0 && canCompose()) await writeAndRun("write");
   const file = findGraphFile();
-  const composing = words.length === 0 && canCompose();
   if (file === undefined) {
     const [request] = words;
-    if (!composing && (request === undefined || words.length > 1)) {
+    if (request === undefined || words.length > 1) {
       throw new UserFacingError(
         `Without ${GRAPH_FILE} there are no graphs to name. Put quotes around a request`,
       );
     }
     console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
-    return request === undefined ? composeForAgent() : askAgent(request);
+    return askAgent(request);
   }
-  const graphs = await loadGraphs(file);
-  let result: unknown;
-  if (composing) result = await composeForGraph(graphs);
-  else {
-    const [graph, args] = choose(graphs, words);
-    result = await graph(...args);
-  }
-  await printResult(result);
+  const [graph, args] = choose(await loadGraphs(file), words);
+  await printResult(await graph(...args));
 }
 
 type Draw = (diagram: string) => string | Promise<string>;
@@ -330,7 +389,7 @@ try {
   finish(code);
 } catch (error) {
   abandonSteps();
-  const reason = isDeliberate(error) ? error.message : Bun.inspect(error);
+  const reason = reasonFor(error);
   logText(reason);
   console.error(reason);
   showOutcome("error");

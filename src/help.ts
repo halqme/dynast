@@ -7,7 +7,7 @@ Usage:
   dynast chat                    Talk with an agent to settle a request, then hand it to a graph
   dynast run "request"           Run the default graph
   dynast run <name> [args...]    Run a named graph
-  dynast run                     Write a request in the terminal, and pick the graph with Tab
+  dynast run                     Write requests in the terminal, and pick graphs with Tab or /
   dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
   dynast view [files...]         Do the same as check, but draw the chart as text
   dynast once ["request"]        Ask an agent once, without a graph
@@ -19,7 +19,7 @@ Then prove the graph with \`dynast check\`, which starts no agents and costs not
 
 const run = `dynast run "request"           Run the default graph
 dynast run <name> [args...]    Run a named graph
-dynast run                     Write a request in the terminal, and pick the graph with Tab
+dynast run                     Write requests in the terminal, and pick graphs with Tab or /
 
 Finds dynast.config.ts in this folder or the nearest one above it, and runs there.
 This starts real agents, which cost money and can change files.
@@ -32,7 +32,11 @@ Without a dynast.config.ts, a request goes to an agent once.
 Without a request, a box opens for writing one over several lines, as in a chat.
 Enter starts a new line, and Meta+Enter or Cmd+Enter sends it. Tab moves it to the next graph,
 which gets the whole request as its one argument. Above the box are the steps that graph takes.
-Ctrl+C, or Ctrl+D in an empty box, pressed twice, leaves without running anything.
+A / at the start of any line lists the graphs and /chat. Choosing one takes away only that word,
+and keeps what you wrote. Sent with /<name> at the start of a line, the rest goes to that graph.
+A / word that is not on the list, such as /pstack:no-comments, stays in the request.
+When the graph ends, or fails with its reason left on screen, a new box opens for the next request.
+Ctrl+C, or Ctrl+D in an empty box, pressed twice, leaves.
 The box opens only when stdin, stdout, and stderr are all a terminal.
 
 Options come before the request or the name:
@@ -44,11 +48,11 @@ In a terminal, a running step shows its last lines in place. When it ends, one l
 answer of an agent or the last lines of a command that failed. Elsewhere, such as in a pipe, all output stays.
 Log: when output is shortened, all of it goes to a file in ~/.local/state/dynast/logs, or under
 XDG_STATE_HOME if that is set. The first step prints its path. Dynast does not delete old logs.
-Exit code: 0 when the graph ends or the box is left, 1 when it throws.
+Exit code: 0 when the graph ends, 1 when it throws. From the box, 0 when you leave it.
 Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds
 an answer or its number, and a closed stdin stops the graph.
-Agent: DYNAST_AGENT picks the one that steps use by default, as "acp:<command>" or "<command>".
-Without it, steps use claude-agent-acp.`;
+Agent: DYNAST_AGENT names the one for steps that name none, as the command that starts it over ACP,
+such as DYNAST_AGENT="agy acp". Without it, such a step stops and lists the ACP agents installed.`;
 
 const check = `dynast check [files...]    Print the chart as Mermaid source
 dynast view [files...]     Draw the chart as text
@@ -68,9 +72,9 @@ const chat = `dynast chat    Talk with an agent to settle a request, then hand i
 
 For the time before a graph runs, such as settling the requirements or a design. The agent
 remembers the conversation until you leave, and nothing is kept after that.
-The agent reads files freely. Before it changes anything, you are asked, and "Don't allow" is
-chosen first. With claude-agent-acp, the chat switches it to the mode that asks before changes.
-What Claude Code's own settings already allow may still go through without a question.
+The agent reads files freely, and is told to change files only when you ask. Dynast allows each
+of its tool calls once without asking you, so only that instruction holds it back. A request that
+offers no way to allow only once is still asked.
 
 Enter starts a new line, and Meta+Enter or Cmd+Enter sends. Esc stops an answer.
 When an answer fails, the conversation stays, and your message goes back to the box.
@@ -83,7 +87,12 @@ Tab turns the conversation into one request, and shows it. Then choose:
   Edit it in <editor>     Opens $VISUAL, or $EDITOR, or vi. Save and close it to come back
   Keep talking            Say what to change, and press Tab again. Your edits are kept
 
-Agent: the one that steps use, which must speak ACP. See DYNAST_AGENT in \`dynast help run\`.
+A / at the start of a line lists the graphs. Choosing one opens the box for it, as for
+\`dynast run\`. After talking, the request that Tab would write goes into the box, followed by
+what you were writing. Before talking, only what you were writing goes.
+After a graph runs, a new box opens, and the conversation is gone.
+
+Agent: the one in DYNAST_AGENT. See \`dynast help run\`.
 The chat opens only when stdin, stdout, and stderr are all a terminal.`;
 
 const once = `dynast once ["request"]    Ask an agent once, without a graph

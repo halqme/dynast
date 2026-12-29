@@ -67,6 +67,7 @@ The reviewer gets the original request, or it could not notice missing work. The
 - **An ignored answer hides a refusal.** An agent that answers "this is unclear, so I stopped" has not failed, and the graph moves on. Follow the step with a gate that sees the difference, such as a test, a check that files changed, or a question to the person.
 - **Long output crowds out the request.** Cut command output with `.slice(-20_000)`. The end usually holds the error.
 - **A reviewer that edits is no longer a reviewer.** Say "Do not change files", and fix in a separate step.
+- **A tool on offer is not a tool used.** `agent(name, request, { mcp, skills })` gives the agent MCP servers and skills, but it decides whether to use them. Check the result in the next step, such as a file that must exist, rather than trusting the answer.
 
 ### Branches
 

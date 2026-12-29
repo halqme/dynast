@@ -1,5 +1,5 @@
 import { drawFlowchart, type Edge, type FlowNode } from "./flowchart.ts";
-import { rehearseWith, type AnsweredBy } from "./step.ts";
+import { GraphMistake, rehearseWith, type AnsweredBy } from "./step.ts";
 
 export type Graph = (...args: string[]) => unknown;
 
@@ -238,6 +238,8 @@ async function rehearseAlone(
 }
 
 function failure(error: unknown): Ending {
+  if (error instanceof GraphMistake)
+    return { kind: "broken", error: error.message };
   if (
     error instanceof TypeError ||
     error instanceof ReferenceError ||

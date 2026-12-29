@@ -1,4 +1,5 @@
 import { acp, agent, ask, sh, step } from "dynast";
+import { unfence } from "./graphs/commit-message.ts";
 
 const opus = acp("env ANTHROPIC_MODEL=opus claude-agent-acp");
 const sonnet = acp("env ANTHROPIC_MODEL=sonnet claude-agent-acp");
@@ -117,11 +118,12 @@ async function pass() {
 }
 
 async function commit() {
-  const message = await agent(
+  const answer = await agent(
     "Write the commit message",
     "Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit. Answer with only the message.",
     haiku,
   );
+  const message = unfence(answer);
   if (
     (await ask("Commit everything with this message?", ["Yes", "No"])) === "No"
   )

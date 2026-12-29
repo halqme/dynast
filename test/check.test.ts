@@ -297,8 +297,9 @@ test("the overview leaves out ask and the old name of once, which still have hel
 
 test("the reference lists every part", () => {
   const { out } = dynast("skill", "dynast-reference");
-  for (const part of ["step", "agent", "sh", "ask", "cli", "acp"])
-    expect(out).toContain(`export function ${part}`);
+  for (const part of ["step", "agent", "sh", "ask", "acp"])
+    expect(out).toMatch(new RegExp(`export (async )?function ${part}\\b`));
+  expect(out).not.toContain("function cli");
 });
 
 test("the chart follows an answer that a person writes", async () => {

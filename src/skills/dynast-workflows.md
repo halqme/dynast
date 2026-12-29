@@ -36,7 +36,7 @@ The workflow skill is the blueprint you read now, not something the graph loads 
 
 A skill fits in a step when it does one operation and returns: review this diff, clean these comments, sketch this design. A skill that picks its own playbook, or runs work from start to finish, does not.
 
-Start the request with the skill's slash command if the agent supports it, with its plugin prefix if it has one, such as `/pstack:no-comments`. This also reaches skills that agents may not invoke on their own.
+Start the request with the skill's slash command if the agent supports it, with its plugin prefix if it has one, such as `/pstack:no-comments`. This also reaches skills that agents may not invoke on their own. A skill in `.agents/skills`, `.claude/skills`, or `.gemini/skills` can instead go in `agent(name, request, { skills: ["design"] })`: Dynast reads it into the request, so any agent can follow it, even one that does not have it installed.
 
 ## pstack
 

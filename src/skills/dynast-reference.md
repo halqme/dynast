@@ -1,6 +1,6 @@
 ---
 name: dynast-reference
-description: Exact specification of Dynast for agents - what step, agent, sh, ask, acp, and cli take, return, and throw, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
+description: Exact specification of Dynast for agents - what step, agent, sh, ask, and acp take, return, and throw, how a step gets skills and MCP servers, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
 ---
 
 # Dynast reference
@@ -22,7 +22,7 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 | Call                             | Returns                                             | Throws                              | Results in `dynast check`                       |
 | -------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------- |
 | `step(name, run, cases?)`        | What `run` returns                                  | What `run` throws                   | Each of `cases`, or `undefined` without them    |
-| `agent(name, request, launch?)`  | The answer, as a string                             | When the agent fails or stops early | `""`                                            |
+| `agent(name, request, options?)` | The answer, as a string                             | When the agent fails or stops early | `""`                                            |
 | `sh(command)`                    | `{ ok, out }`                                       | Never for a failing command         | `ok: true` and `ok: false`, with an empty `out` |
 | `ask(question, answers, field?)` | The chosen answer, or the text written in the field | When stdin is closed                | Each answer, and `field`                        |
 
@@ -34,14 +34,44 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 
 **`ask`** offers fixed answers. In a terminal a person picks one with the arrow keys, and the first is selected at the start. Otherwise Dynast reads a line that holds an answer or its number. With `field`, such as `ask("Is this right?", ["Approve", "Stop"], "Write what to change")`, a last row takes one line of free text, and `field` tells the person what to write there. The result is then any string that is not empty, so compare it with each fixed answer first and treat the rest as their text. Text that equals an answer counts as that answer. Give no answers, `ask("What should change?", [], "Write it here")`, to only take text. Questions from parallel steps come one at a time.
 
+The third argument of `agent` is a launcher, or an object with any of `launch`, `mcp`, and `skills`:
+
+```ts
+await agent("Make the design", request, {
+  launch: acp("agy acp"),
+  mcp: {
+    figma: {
+      url: "https://mcp.example.com/figma",
+      headers: { Authorization: `Bearer ${process.env.FIGMA_TOKEN}` },
+    },
+    files: { command: "files-mcp", args: ["--root", "."], env: { LEVEL: "2" } },
+  },
+  skills: ["design", "./skills/review"],
+});
+```
+
 ### Launchers
 
-A launcher is a function that takes the request and returns a promise of the answer. Without one, `agent` uses `DYNAST_AGENT`, and then `claude-agent-acp`.
+A launcher is a function that takes the request, and the step's MCP servers as `{ mcp }`, and returns a promise of the answer. Without one, `agent` starts the command in `DYNAST_AGENT` with `acp`, such as `DYNAST_AGENT="agy acp"`. When that is not set either, the step throws, and lists the ACP agents that are installed. `dynast check` and `dynast view` do not need it.
 
-- `acp(command)` starts an agent that speaks the Agent Client Protocol. The answer is the text after its last tool call. When the agent asks for permission, the person gets the question, so a run without a person needs an agent that is already allowed to do its work. Dynast passes no MCP servers.
-- `cli(command)` adds the request as the last argument. The answer is stdout. The command gets no input, so it cannot ask for permission.
-- Both split `command` on spaces and know no quotes. Set variables with `env`: `acp("env ANTHROPIC_MODEL=haiku claude-agent-acp")`. For anything else, write a function.
-- `DYNAST_AGENT` holds `acp:<command>`, or a command as for `cli`.
+- `acp(command)` starts an agent that speaks the Agent Client Protocol. The answer is the text after its last tool call. When the agent asks for permission, the person gets the question, so a run without a person needs an agent that is already allowed to do its work.
+- `acp` splits `command` on spaces and knows no quotes. Set variables with `env`: `acp("env ANTHROPIC_MODEL=haiku claude-agent-acp")`. For anything else, write a function.
+- A launcher you write may ignore the MCP servers. Then the agent does not get them.
+
+### Skills and MCP servers
+
+**`skills`** are names or paths. Dynast reads each `SKILL.md` and puts it before the request, with the absolute path of its folder, so the agent can read the files it mentions. It works with any agent, whether or not that agent has the skill installed.
+
+- A name is looked up in `.agents/skills/<name>`, `.claude/skills/<name>`, and `.gemini/skills/<name>`, first in the folder of `dynast.config.ts` and then in the home folder. The first one found wins.
+- A path holds `/`, or starts with `.` or `~`. It is the skill's folder or its `SKILL.md`, relative to the folder of `dynast.config.ts`.
+- A plugin's skill, such as `pstack:no-comments`, is not looked up by name. Give the path of its folder, or start the request with `/pstack:no-comments` for an agent that has the plugin.
+- A skill that is not there is an error in `dynast check` and `dynast view`, and stops `dynast run` before the agent starts.
+
+**`mcp`** maps a name to a server. One with `url` is reached over HTTP, with `headers`. One with `command` is started by the agent with `args` and `env`. `acp` passes them when the session starts. An agent that does not say it takes HTTP servers stops the step with an error.
+
+- Read secrets from `process.env`, as above, so that they stay out of the file and out of the chart.
+- Checked with `agy acp` 1.6.4, `claude-agent-acp` 0.120.1, and `opencode acp` 2.4.5: each called a tool of an HTTP server with a header, and of a stdio server.
+- An agent that has a server or a skill may still not use it. Check what it made in the next `step`, such as a file that must exist.
 
 ### Parallel steps
 
@@ -81,6 +111,7 @@ In the chart, a label such as `ok: false (visit 4)` means that the edge is first
 | ------------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `dynast run "request"`               | Runs the default graph. Without a graph file, asks an agent once                                    |
 | `dynast run <name> [args...]`        | Runs a graph by name. The words become its arguments, all strings, and missing ones are `undefined` |
+| `dynast run`                         | In a terminal, a box for a request. After each graph, a new box. `/` switches graphs or to `/chat`  |
 | `dynast check [files...]`            | Follows every path, and prints Mermaid to stdout and messages to stderr                             |
 | `dynast view [files...]`             | The same, with the chart drawn as text                                                              |
 | `dynast once "request"`              | Asks an agent once, and prints the answer. `dynast agent` is its old name                           |

@@ -1,13 +1,41 @@
 /// <reference types="bun" preserve="true" />
 import { connect } from "./acp.ts";
 import { defaultAgent } from "./agents.ts";
+import { withSkills } from "./agent-skills.ts";
 import { streamAndCollect } from "./process.ts";
 import { keepAnswer, keepFailureTail, showStep } from "./progress.ts";
 import { runStep } from "./step.ts";
 import { question, showStepFailure } from "./terminal.ts";
 
-/** Starts an agent. Takes a request and returns the answer. Throws on failure. */
-export type Launch = (ask: string) => Promise<string>;
+/**
+ * An MCP server for an agent. One with `url` is reached over HTTP. One with `command` is started
+ * by the agent, and speaks over its stdin and stdout.
+ */
+export type McpServer =
+  | { url: string; headers?: Record<string, string> }
+  | { command: string; args?: string[]; env?: Record<string, string> };
+
+/** What a step gives its agent besides the request. */
+export type Tools = { mcp: Record<string, McpServer> };
+
+/**
+ * Starts an agent. Takes a request and returns the answer. Throws on failure.
+ * `tools` holds the MCP servers that the step names. A Launch you write may ignore them.
+ */
+export type Launch = (ask: string, tools?: Tools) => Promise<string>;
+
+export type AgentOptions = {
+  /** The agent to start. Without it, the one in DYNAST_AGENT. */
+  launch?: Launch;
+  /** MCP servers the agent can use, by name. Read secrets from process.env, not from the file. */
+  mcp?: Record<string, McpServer>;
+  /**
+   * Skills to follow, by name or by the path of their folder. A name is looked up in
+   * .agents/skills, .claude/skills, and .gemini/skills, of the project and then of the home folder.
+   * Dynast reads each SKILL.md into the request, so the agent need not have the skill installed.
+   */
+  skills?: string[];
+};
 
 /**
  * Runs a function and returns its result. Becomes one box in the chart.
@@ -25,14 +53,23 @@ export function step<T>(
   return runStep(name, () => showStep(name, run), cases);
 }
 
-/** Asks an agent and returns its answer. Throws on failure. */
-export function agent(
+/**
+ * Asks an agent and returns its answer. Throws on failure.
+ * The third argument is a Launch, or options that may hold one.
+ */
+export async function agent(
   name: string,
   ask: string,
-  launch?: Launch,
+  options: Launch | AgentOptions = {},
 ): Promise<string> {
+  const {
+    launch,
+    mcp = {},
+    skills = [],
+  } = typeof options === "function" ? { launch: options } : options;
+  const request = withSkills(ask, skills);
   return step(name, async () => {
-    const answer = await (launch ?? defaultLaunch())(ask);
+    const answer = await (launch ?? acp(defaultAgent()))(request, { mcp });
     keepAnswer(answer);
     return answer;
   }, [""]);
@@ -94,33 +131,11 @@ export function ask(
 }
 
 /**
- * Runs a command with the request as its last argument. Its stdout is the answer.
+ * Sends the request to a command that speaks ACP, such as "agy acp", with the step's MCP servers.
+ * Asks a person when the agent needs permission. The answer is the text after the last tool call.
  * `command` is split on spaces only. Write your own `Launch` when it needs quoting.
  */
-export function cli(command: string): Launch {
-  return async (request) => {
-    const { ok, code, stdout, all } = await streamAndCollect([
-      ...command.trim().split(/\s+/),
-      request,
-    ]);
-    if (!ok) {
-      throw new Error(
-        `${command} exited with ${code}\n${all.trimEnd().slice(-2000)}`,
-      );
-    }
-    return stdout;
-  };
-}
-
-/**
- * Sends the request to a command that speaks ACP. Asks a person when the agent needs permission.
- * The answer is the text after the last tool call. `command` is split on spaces only.
- */
 export function acp(command: string): Launch {
-  return (request) => connect(command.trim().split(/\s+/), request);
-}
-
-function defaultLaunch(): Launch {
-  const { protocol, command } = defaultAgent();
-  return protocol === "acp" ? acp(command) : cli(command);
+  return (request, tools) =>
+    connect(command.trim().split(/\s+/), request, tools?.mcp ?? {});
 }

@@ -11,12 +11,22 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Session, SessionEvents } from "./acp.ts";
-import { isSendKey, writingBox } from "./composer.ts";
+import {
+  isSendKey,
+  keyForMenu,
+  offerSwitches,
+  type Switch,
+  takeSwitch,
+  writingBox,
+} from "./composer.ts";
 import { formatDuration, paint } from "./style.ts";
 import { showStatus } from "./terminal.ts";
 
+type Pressed = boolean | string;
+
 export type ChatTarget = {
   label: string;
+  name?: string;
   steps: () => Promise<readonly string[]>;
 };
 
@@ -26,9 +36,13 @@ export type ChatOptions = {
   usual?: ChatTarget;
   others: readonly ChatTarget[];
   hasGraphs: boolean;
+  draft?: string;
+  send?: boolean;
 };
 
-export type Handover = { request: string; target?: ChatTarget };
+export type ChatEnd =
+  | { kind: "run"; request: string; target?: ChatTarget }
+  | { kind: "write"; text: string; target: ChatTarget };
 
 type Entry = {
   kind: "you" | "agent" | "tool" | "note" | "error" | "request";
@@ -40,18 +54,22 @@ type Choice = { label: string; about: string; choose: () => void };
 
 const QUIT_WINDOW_MS = 2000;
 const PICKER_ROWS = 6;
-const RULES = `You are talking with a person who is settling what to build before any work starts, such as the requirements or a design. Read files and look around freely. Do not change files or run commands that change anything unless the person asks for it. Dynast asks them before each change. Answer in the language of their message.
+const RULES = `You are talking with a person who is settling what to build before any work starts, such as the requirements or a design. Read files and look around freely. Do not change files or run commands that change anything unless the person asks for it. Answer in the language of their message.
 
 `;
 const SUMMARY = `Write what this conversation settled as one request for an agent that will do the work. That agent has not seen this conversation, so include everything it needs: the goal, what was decided, and what is still open. Write it in the language of the conversation. Do not change any file. Answer with only the request.`;
 
-export function chat(options: ChatOptions): Promise<Handover | undefined> {
+export function chat(options: ChatOptions): Promise<ChatEnd | undefined> {
   const { agentName, usual, others, hasGraphs } = options;
   const tui = new TuiMainScreen(new ProcessTerminal());
   const editor = writingBox(tui);
+  const targets = [...(usual ? [usual] : []), ...others];
+  const switches = targets.flatMap((target) =>
+    target.name ? [{ name: target.name, about: "Write a request for it" }] : [],
+  );
   const editorCommand = process.env.VISUAL || process.env.EDITOR || "vi";
   const editorName = basename(editorCommand.trim().split(/\s+/)[0] ?? "vi");
-  const done = Promise.withResolvers<Handover | undefined>();
+  const done = Promise.withResolvers<ChatEnd | undefined>();
 
   const entries: Entry[] = [];
   let phase:
@@ -124,6 +142,8 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
       else draw();
     },
     permission(title, offered, signal) {
+      const once = offered.find((option) => option.kind === "allow_once");
+      if (once) return Promise.resolve(once.optionId);
       const answer = permissions.then(() =>
         askPermission(title, offered, signal),
       );
@@ -150,7 +170,10 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
     };
     const withdraw = () => answer(undefined);
     signal.addEventListener("abort", withdraw);
-    const shown = rejectFirstChoices(offered);
+    const shown = offered.map((option) => ({
+      label: option.name,
+      id: option.optionId,
+    }));
     permission = { title, options: shown, answer };
     phase = "permission";
     choice = 0;
@@ -227,24 +250,29 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
     waitForPerson();
   }
 
-  async function handOver() {
-    if (request === undefined) {
-      showsTurn = false;
-      const keep = edited
-        ? `\nThe person rewrote your last request as below. Keep what they wrote, and change only what the conversation changed since.\n\n${edited}`
-        : "";
-      const answer = await turn(
-        SUMMARY + keep,
-        "Writing the request from this chat",
-      );
-      if (phase === "over") return;
-      if (!answer) {
-        if (answer === "") add("error", `${agentName} wrote no request`);
-        return waitForPerson();
-      }
-      request = answer;
-      add("request", request);
+  async function summarize(): Promise<string | undefined> {
+    if (request !== undefined) return request;
+    showsTurn = false;
+    const keep = edited
+      ? `\nThe person rewrote your last request as below. Keep what they wrote, and change only what the conversation changed since.\n\n${edited}`
+      : "";
+    const answer = await turn(
+      SUMMARY + keep,
+      "Writing the request from this chat",
+    );
+    if (phase === "over") return undefined;
+    if (!answer) {
+      if (answer === "") add("error", `${agentName} wrote no request`);
+      waitForPerson();
+      return undefined;
     }
+    request = answer;
+    add("request", request);
+    return request;
+  }
+
+  async function handOver() {
+    if ((await summarize()) === undefined) return;
     phase = "handover";
     choice = 0;
     showStatus("blocked", "What next with this request?", "question");
@@ -257,7 +285,8 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
       ways.push({
         label: `Run ${usual.label}`,
         about: route(usual),
-        choose: () => leave({ request: request as string, target: usual }),
+        choose: () =>
+          leave({ kind: "run", request: request as string, target: usual }),
       });
     if (others.length > 0)
       ways.push({
@@ -273,7 +302,7 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
       ways.push({
         label: "Ask an agent once",
         about: "A new agent gets the request, and does the work",
-        choose: () => leave({ request: request as string }),
+        choose: () => leave({ kind: "run", request: request as string }),
       });
     ways.push(
       {
@@ -359,22 +388,40 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
     quitArmed = undefined;
   };
 
-  function leave(handover?: Handover) {
+  async function switchTo(choice: Switch, draft: string) {
+    const target = targets.find(({ name }) => name === choice.name);
+    if (!target) return;
+    if (!hasTalked) return leave({ kind: "write", text: draft, target });
+    editor.setText(draft);
+    const summary = await summarize();
+    if (summary === undefined) return;
+    const text = draft ? `${summary}\n\n${draft}` : summary;
+    leave({ kind: "write", text, target });
+  }
+
+  function leave(ended?: ChatEnd) {
     phase = "over";
     clearInterval(ticking);
     disarm();
     session?.close();
     tui.renderNow();
     tui.stop();
-    const title = handover
-      ? `${paint(["bold", "yellow"], `? Request for ${handover.target?.label ?? "an agent"}`)}\n`
-      : "";
+    const title =
+      ended?.kind === "run"
+        ? `${paint(["bold", "yellow"], `? Request for ${ended.target?.label ?? "an agent"}`)}\n`
+        : "";
     // Stopping leaves the cursor a line below the empty one. Go back, so that one empty line stays.
     process.stdout.write(`\r\x1b[1A\x1b[J${title}`);
-    done.resolve(handover);
+    done.resolve(ended);
   }
 
-  function press(data: string): boolean {
+  offerSwitches(
+    editor,
+    () => (phase === "idle" ? switches : []),
+    (choice) => void switchTo(choice, editor.getExpandedText().trim()),
+  );
+
+  function press(data: string): Pressed {
     if (phase === "editing" || phase === "over") return true;
     const quitKey = matchesKey(data, "ctrl+c")
       ? "Ctrl+C"
@@ -397,6 +444,8 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
     }
     disarm();
     notice = "";
+    const forMenu = phase === "idle" ? keyForMenu(editor, data) : undefined;
+    if (forMenu !== undefined) return forMenu;
     if (matchesKey(data, "escape")) {
       if (phase === "picking") phase = "handover";
       else if (phase === "handover") waitForPerson();
@@ -420,7 +469,7 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
         picked = Math.max(0, Math.min(found.length - 1, picked + 1));
       else if (matchesKey(data, "enter")) {
         const target = found[picked];
-        if (target) leave({ request: request as string, target });
+        if (target) leave({ kind: "run", request: request as string, target });
       } else if (matchesKey(data, "backspace")) {
         filter = filter.slice(0, -1);
         picked = 0;
@@ -449,8 +498,10 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
     }
     if (isSendKey(data)) {
       const message = editor.getExpandedText().trim();
+      const taken = takeSwitch(message, switches);
       if (phase === "answering")
         notice = "Wait for the answer, or press Esc to stop it";
+      else if (taken) void switchTo(taken.choice, taken.rest);
       else if (message) void send(message);
       return true;
     }
@@ -459,9 +510,10 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
 
   tui.addInputListener((data) => {
     if (isKeyRelease(data)) return undefined;
-    if (!press(data)) return undefined;
+    const used = press(data);
+    if (used === false) return undefined;
     draw();
-    return { consume: true };
+    return typeof used === "string" ? { data: used } : { consume: true };
   });
 
   const block = (entry: Entry, width: number): string[] => {
@@ -566,7 +618,7 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
       phase === "answering"
         ? `${paint(["bold", "cyan"], `▶ ${working}`)} ${paint("dim", `${formatDuration(performance.now() - started)} · Esc to stop`)}`
         : undefined;
-    const handTo = hasGraphs ? "a graph" : "an agent";
+    const slash = switches.length > 0 ? " · / for a graph" : "";
     return [
       "",
       ...cut(status ? [status] : []),
@@ -575,7 +627,7 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
         hint ??
           paint(
             "dim",
-            `Meta+Enter to send · Tab to hand over to ${handTo} · Ctrl+C twice to leave`,
+            `Meta+Enter to send · Tab to hand over${slash} · Ctrl+C twice to leave`,
           ),
       ]),
     ];
@@ -590,7 +642,7 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
       });
       return [
         truncateToWidth(
-          `${paint(["bold", "yellow"], "Chat")} ${paint("dim", `${agentName} · reads freely, asks before it changes anything`)}`,
+          `${paint(["bold", "yellow"], "Chat")} ${paint("dim", `${agentName} · reads freely, and changes files only when you ask`)}`,
           width,
           "…",
         ),
@@ -603,27 +655,7 @@ export function chat(options: ChatOptions): Promise<Handover | undefined> {
   tui.setFocus(editor);
   tui.start();
   waitForPerson();
+  if (options.send && options.draft) void send(options.draft);
+  else if (options.draft) editor.setText(options.draft);
   return done.promise;
-}
-
-function rejectFirstChoices(
-  offered: readonly PermissionOption[],
-): { label: string; id: string }[] {
-  const once = (kind: PermissionOption["kind"]) =>
-    offered.find((option) => option.kind === kind);
-  const reject = once("reject_once");
-  const allow = once("allow_once");
-  if (reject && allow)
-    return [
-      { label: "Don't allow", id: reject.optionId },
-      { label: "Allow once", id: allow.optionId },
-    ];
-  const rejectsFirst = [...offered].sort(
-    (a, b) =>
-      Number(b.kind.startsWith("reject")) - Number(a.kind.startsWith("reject")),
-  );
-  return rejectsFirst.map((option) => ({
-    label: option.name,
-    id: option.optionId,
-  }));
 }

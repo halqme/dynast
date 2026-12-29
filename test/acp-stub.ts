@@ -2,30 +2,25 @@ import {
   agent,
   methods,
   ndJsonStream,
+  type PermissionOption,
   PROTOCOL_VERSION,
 } from "@agentclientprotocol/sdk";
 
+const [script] = process.argv.slice(2);
 const told: string[] = [];
-let mode = "auto";
+let servers: unknown;
 let cancelled = Promise.withResolvers<void>();
 
 agent({ name: "stub" })
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
-  }))
-  .onRequest(methods.agent.session.new, () => ({
-    sessionId: "s",
-    modes: {
-      currentModeId: mode,
-      availableModes: [
-        { id: "auto", name: "Auto" },
-        { id: "default", name: "Manual" },
-      ],
+    agentCapabilities: {
+      mcpCapabilities: { http: !process.env.STUB_WITHOUT_HTTP },
     },
   }))
-  .onRequest(methods.agent.session.setMode, ({ params }) => {
-    mode = params.modeId;
-    return {};
+  .onRequest(methods.agent.session.new, ({ params }) => {
+    servers = params.mcpServers;
+    return { sessionId: "s" };
   })
   .onNotification(methods.agent.session.cancel, () => cancelled.resolve())
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
@@ -41,13 +36,26 @@ agent({ name: "stub" })
           content: { type: "text", text },
         },
       });
+    if (script) {
+      const run = Bun.spawn([script, text], { stderr: "inherit" });
+      const [out, code] = await Promise.all([
+        new Response(run.stdout).text(),
+        run.exited,
+      ]);
+      if (code !== 0) {
+        console.error(out);
+        process.exit(code);
+      }
+      await say(out);
+      return { stopReason: "end_turn" };
+    }
     if (word === "refuse") return { stopReason: "refusal" };
     if (word === "crash") {
       console.error("why it broke");
       process.exit(7);
     }
-    if (word === "mode") {
-      await say(`mode: ${mode}`);
+    if (word === "servers") {
+      await say(JSON.stringify(servers));
       return { stopReason: "end_turn" };
     }
     if (word === "told") {
@@ -80,14 +88,19 @@ agent({ name: "stub" })
         title: `tool${name}`,
       },
     });
-    if (word === "permit" || word === "elsewhere") {
+    if (word === "permit" || word === "elsewhere" || word === "alwaysonly") {
+      const once: PermissionOption = {
+        optionId: "ok",
+        name: "Allow",
+        kind: "allow_once",
+      };
       const { outcome } = await client.request(
         methods.client.session.requestPermission,
         {
           sessionId: "s",
           toolCall: { toolCallId: "t" },
           options: [
-            { optionId: "ok", name: "Allow", kind: "allow_once" },
+            ...(word === "alwaysonly" ? [] : [once]),
             { optionId: "no", name: "Deny", kind: "reject_once" },
             { optionId: "always", name: "Always allow", kind: "allow_always" },
           ],

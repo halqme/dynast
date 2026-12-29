@@ -36,13 +36,15 @@ npm install -g dynast
 npm install -D dynast
 ```
 
-By default, each `agent` step runs Claude Code through [ACP](https://agentclientprotocol.com), the Agent Client Protocol, which needs its adapter:
+Each `agent` step talks to an agent through [ACP](https://agentclientprotocol.com), the Agent Client Protocol. Name the one that steps use in `DYNAST_AGENT`, as the command that starts it:
 
 ```sh
-npm install -g @agentclientprotocol/claude-agent-acp
+export DYNAST_AGENT="agy acp"            # Antigravity
+export DYNAST_AGENT="opencode acp"       # OpenCode
+export DYNAST_AGENT="claude-agent-acp"   # Claude Code, after npm install -g @agentclientprotocol/claude-agent-acp
 ```
 
-To use another agent, set `DYNAST_AGENT` to `acp:<command>` for one that speaks ACP, such as `acp:codex-acp`, or to a command that takes the request as its last argument. A single step can pick its own agent with `acp(...)` or `cli(...)`.
+A single step can pick its own agent with `acp(...)`. A step that names none, without `DYNAST_AGENT`, stops and lists the ACP agents that are installed.
 
 ## Use
 
@@ -53,9 +55,9 @@ dynast view
 dynast run "Add a --json flag to the list command"
 ```
 
-A long request is easier to write in the terminal. Run `dynast run` without one, and a box opens as in a chat: Enter starts a new line, Meta+Enter or Cmd+Enter sends the request, and Tab gives it to another graph. Above the box are the steps the chosen graph takes. Press Ctrl+C or Ctrl+D twice to leave.
+A long request is easier to write in the terminal. Run `dynast run` without one, and a box opens as in a chat: Enter starts a new line, Meta+Enter or Cmd+Enter sends the request, and Tab gives it to another graph. Above the box are the steps the chosen graph takes. A `/` at the start of a line lists the graphs and `/chat`, even after you wrote the request: choosing one takes away only that word. A `/` word that is not on the list, such as `/pstack:no-comments`, stays in the request. When the graph ends, or fails with its reason left on screen, a new box opens. Press Ctrl+C or Ctrl+D twice to leave.
 
-Before a graph runs, `dynast chat` helps settle what to ask for, such as the requirements or a design. It opens a conversation with the same agent, which remembers what you said until you leave. The agent reads files freely, and asks you before it changes anything, with "Don't allow" chosen first. When you are ready, press Tab: the agent writes the conversation up as one request, and you give it to the default graph, pick another graph by name, edit it in your editor, or keep talking. The chat needs an agent that speaks ACP.
+Before a graph runs, `dynast chat` helps settle what to ask for, such as the requirements or a design. It opens a conversation with the agent in `DYNAST_AGENT`, which remembers what you said until you leave. The agent reads files freely, and is told to change files only when you ask. Dynast allows each of its tool calls once without asking you, so nothing but that instruction holds it back. When you are ready, press Tab: the agent writes the conversation up as one request, and you give it to the default graph, pick another graph by name, edit it in your editor, or keep talking. Or write `/` and a graph's name: the request goes into the box for that graph, to read before you send it. After the graph, a new box opens, and the conversation is gone.
 
 `dynast view` follows every path without running any step, draws the chart in the terminal, and reports mistakes such as loops that never end or code that throws a `TypeError`.
 
@@ -136,17 +138,17 @@ Dynast runs in any terminal. In one that supports the [Program Status Protocol](
 
 ## Commands
 
-| Command                       | What it does                                                 |
-| ----------------------------- | ------------------------------------------------------------ |
-| `dynast chat`                 | Talk with an agent to settle a request, then hand it over    |
-| `dynast run "request"`        | Run the default graph                                        |
-| `dynast run <name> [args...]` | Run a named graph                                            |
-| `dynast run`                  | Write a request in the terminal, and pick the graph with Tab |
-| `dynast view [files...]`      | Follow every path without running steps, and draw the chart  |
-| `dynast check [files...]`     | The same, but print the chart as Mermaid source              |
-| `dynast once ["request"]`     | Ask an agent once, without a graph                           |
-| `dynast skill [name]`         | Print a guide for agents                                     |
-| `dynast help [command]`       | Explain one command, or list them all                        |
+| Command                       | What it does                                                  |
+| ----------------------------- | ------------------------------------------------------------- |
+| `dynast chat`                 | Talk with an agent to settle a request, then hand it over     |
+| `dynast run "request"`        | Run the default graph                                         |
+| `dynast run <name> [args...]` | Run a named graph                                             |
+| `dynast run`                  | Write requests in the terminal, and pick graphs with Tab or / |
+| `dynast view [files...]`      | Follow every path without running steps, and draw the chart   |
+| `dynast check [files...]`     | The same, but print the chart as Mermaid source               |
+| `dynast once ["request"]`     | Ask an agent once, without a graph                            |
+| `dynast skill [name]`         | Print a guide for agents                                      |
+| `dynast help [command]`       | Explain one command, or list them all                         |
 
 Because `once` exits with a status, small jobs need no graph at all:
 
@@ -161,10 +163,28 @@ until bun test; do dynast once "Fix the failing tests"; done
 | Part                             | What it does                                                                            |
 | -------------------------------- | --------------------------------------------------------------------------------------- |
 | `step(name, run, cases?)`        | Runs a function and returns its result. One box in the chart                            |
-| `agent(name, request, launch?)`  | Asks an agent and returns its answer. Throws on failure                                 |
+| `agent(name, request, options?)` | Asks an agent and returns its answer. Throws on failure                                 |
 | `sh(command)`                    | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
 | `ask(question, answers, field?)` | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
-| `acp(command)`, `cli(command)`   | Make a `launch` for an agent that speaks ACP, or for a plain command                    |
+| `acp(command)`                   | Makes a `launch` for an agent that speaks ACP, such as `acp("agy acp")`                 |
+
+The options of `agent` are a `launch`, or an object that can hold one, the MCP servers the agent may use, and skills for it to follow:
+
+```ts
+await agent("Make the design", request, {
+  launch: acp("agy acp"), // Without it, the agent in DYNAST_AGENT
+  mcp: {
+    figma: {
+      url: "https://mcp.example.com/figma",
+      headers: { Authorization: `Bearer ${process.env.FIGMA_TOKEN}` },
+    },
+    files: { command: "files-mcp", args: ["--root", "."] },
+  },
+  skills: ["design"],
+});
+```
+
+Read keys and other secrets from `process.env`, as above, so that they stay out of the file. Dynast reads each skill's `SKILL.md` into the request, with the path of its folder, so the agent need not have the skill installed. A skill name is looked up in `.agents/skills`, `.claude/skills`, and `.gemini/skills`, of the project and then of your home folder. A path, such as `./skills/design`, works too, and is how to reach a plugin's skill. `dynast view` reports a skill that is not there. An agent that has a server or a skill may still not use it, so check what it made in the next `step`.
 
 `agent`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
 
