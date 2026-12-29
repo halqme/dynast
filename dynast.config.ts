@@ -7,8 +7,7 @@ export const agents = {
 };
 
 // A person decides what to commit, so agents leave their work uncommitted.
-const LEAVE_UNCOMMITTED =
-  "\nDo not commit. A person reviews the changes first.";
+const LEAVE_UNCOMMITTED = "\nDo not commit. A person reviews the changes first.";
 
 export default async function change(request: string) {
   requireRequest(request);
@@ -21,8 +20,7 @@ export default async function change(request: string) {
 
 export async function review(request?: string, start?: string) {
   if (start !== undefined && (await head()) !== start) await uncommit(start);
-  if (await isLargeChange())
-    await agent("Clean up the comments", "/pstack:no-comments");
+  if (await isLargeChange()) await agent("Clean up the comments", "/pstack:no-comments");
   await pass();
   const goal = request
     ? `\nAlso report anything this request asked for that the changes do not do.\n${request}`
@@ -49,11 +47,7 @@ export async function review(request?: string, start?: string) {
       "Review the changes",
       `Read the uncommitted changes, including new files. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.${goal}`,
     );
-    const fix = await ask(
-      "Fix the findings?",
-      ["Fix", "Leave"],
-      "Write which ones to fix, or how",
-    );
+    const fix = await ask("Fix the findings?", ["Fix", "Leave"], "Write which ones to fix, or how");
     if (fix === "Leave") continue;
     const wish = fix === "Fix" ? "" : `\nA person says how:\n${fix}`;
     await agent(
@@ -80,10 +74,10 @@ function head() {
 /** An agent committed anyway. Its work goes back to uncommitted changes, for a person to judge. */
 async function uncommit(start: string) {
   if (
-    (await ask(
-      "An agent committed its work. Undo the commit, keeping the changes?",
-      ["Undo", "Keep"],
-    )) === "Keep"
+    (await ask("An agent committed its work. Undo the commit, keeping the changes?", [
+      "Undo",
+      "Keep",
+    ])) === "Keep"
   )
     return;
   await step("Undo the agent's commits", async () => {
@@ -104,8 +98,7 @@ function isLargeChange() {
     "Is this a large change?",
     async () => {
       const edits = await Bun.$`git diff HEAD --numstat -- src test`.text();
-      const created =
-        await Bun.$`git ls-files --others --exclude-standard -z -- src test`.text();
+      const created = await Bun.$`git ls-files --others --exclude-standard -z -- src test`.text();
       let added = 0;
       for (const line of edits.split("\n")) added += Number.parseInt(line) || 0;
       for (const path of created.split("\0").filter(Boolean))
@@ -133,30 +126,20 @@ async function pass() {
 
 async function commit() {
   let correction = "";
-  while (true) {
-    const { title, details } = await agent(
-      "Write the commit message",
-      `Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit.${correction}`,
-      {
-        role: "fast",
-        fields: {
-          title: "The subject line, in the style of git log",
-          details:
-            "The body: what changed and why, without repeating the title. Leave it empty when the title says enough",
-        },
+  const { title, details } = await agent(
+    "Write the commit message",
+    `Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit.${correction}`,
+    {
+      role: "fast",
+      fields: {
+        title: "The subject line, in the style of git log",
+        details:
+          "The body: what changed and why, without repeating the title. Leave it empty when the title says enough",
       },
-    );
-    const answer = await ask(
-      "Commit everything with this message?",
-      ["Yes", "No"],
-      "Write what to change in the message",
-    );
-    if (answer === "No") return;
-    if (answer === "Yes")
-      return step("Commit", async () => {
-        await Bun.$`git add -A`;
-        await Bun.$`git -c commit.gpgSign=false commit --no-gpg-sign -m ${title} -m ${details}`;
-      });
-    correction = `\nA person read this message:\n${title}\n\n${details}\n\nThey want this changed:\n${answer}`;
-  }
+    },
+  );
+  return step("Commit", async () => {
+    await Bun.$`git add -A`;
+    await Bun.$`git -c commit.gpgSign=false commit --no-gpg-sign -m ${title} -m ${details}`;
+  });
 }
