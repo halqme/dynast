@@ -1,6 +1,6 @@
 {
   "name": "dynast",
-  "version": "2026.1229.1",
+  "version": "0.1.0",
   "description": "A thin runtime for running graphs of agents, written in TypeScript",
   "license": "MIT",
   "repository": {
