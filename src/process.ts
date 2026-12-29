@@ -1,4 +1,5 @@
 import { stepOutput } from "./progress.ts";
+import { watchSilence } from "./silence.ts";
 import { showProgress } from "./terminal.ts";
 
 const running = new Set<number>();
@@ -14,6 +15,7 @@ export async function streamAndCollect(
     stderr: "pipe",
   });
   running.add(child.pid);
+  const silence = watchSilence();
   try {
     let all = "";
     const collect = async (stream: ReadableStream<Uint8Array>) => {
@@ -22,7 +24,9 @@ export async function streamAndCollect(
       const add = (text: string) => {
         own += text;
         all += text;
-        if (text) output.command(text, look);
+        if (!text) return;
+        silence.alive();
+        output.command(text, look);
       };
       for await (const chunk of stream)
         add(decoder.decode(chunk, { stream: true }));
@@ -37,6 +41,7 @@ export async function streamAndCollect(
     if (all && !all.endsWith("\n")) output.command("\n", "plain");
     return { ok: code === 0, code, stdout: stdout.replace(/\n+$/, ""), all };
   } finally {
+    silence.stop();
     running.delete(child.pid);
   }
 }

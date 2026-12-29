@@ -11,7 +11,8 @@ import {
 import { ANSWER_SERVER, isAnswerCall } from "./answer.ts";
 import type { McpServer } from "./index.ts";
 import { trackProcessTree } from "./process.ts";
-import { stepOutput } from "./progress.ts";
+import { type StepOutput, stepOutput } from "./progress.ts";
+import { watchSilence } from "./silence.ts";
 import { question } from "./terminal.ts";
 
 export type SessionEvents = {
@@ -22,6 +23,8 @@ export type SessionEvents = {
     options: readonly PermissionOption[],
     signal: AbortSignal,
   ): Promise<string | undefined>;
+  /** Called on everything the agent sends, also on what shows nothing. */
+  alive?(): void;
 };
 
 export type Session = {
@@ -143,7 +146,15 @@ export async function openSession(
       await child.stdin.flush();
     },
   });
-  const connection = app.connect(ndJsonStream(toAgent, child.stdout));
+  const fromAgent = child.stdout.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        events.alive?.();
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+  const connection = app.connect(ndJsonStream(toAgent, fromAgent));
   const { agent } = connection;
   const close = () => {
     connection.close();
@@ -229,9 +240,26 @@ export async function connect(
   cwd: string,
 ): Promise<string> {
   const output = stepOutput();
+  const silence = watchSilence();
+  try {
+    return await talk(command, request, mcp, cwd, output, silence.alive);
+  } finally {
+    silence.stop();
+  }
+}
+
+async function talk(
+  command: string[],
+  request: string,
+  mcp: Record<string, McpServer>,
+  cwd: string,
+  output: StepOutput,
+  alive: () => void,
+): Promise<string> {
   const session = await openSession(
     command,
     {
+      alive,
       prose: (text) => output.prose(text),
       tool: (id, title) => output.tool(id, title),
       async permission(title, options, signal) {

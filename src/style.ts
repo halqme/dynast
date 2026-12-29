@@ -27,8 +27,11 @@ export function oneLine(text: string, indent = 0): string {
 
 export function formatDuration(ms: number): string {
   const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  const whole = ms === seconds * 1000;
+  if (seconds < 60) return whole ? `${seconds}s` : `${(ms / 1000).toFixed(1)}s`;
+  const rest = seconds % 60;
+  const minutes = `${Math.floor(seconds / 60)}m`;
+  return whole && rest === 0 ? minutes : `${minutes} ${rest}s`;
 }
 
 /** Shows streamed Markdown. In a styled terminal, each block appears when it is complete. */

@@ -10,7 +10,7 @@ export {
   type StepKind,
 } from "./rehearsal.ts";
 
-type RunRecord = { id: number; facts: Record<string, unknown> };
+type RunRecord = { id: number; facts: Record<string, unknown>; name?: string };
 
 const records = new AsyncLocalStorage<RunRecord>();
 let lastRunId = 0;
@@ -23,7 +23,7 @@ export async function runStep<T>(
 ): Promise<T> {
   const rehearsal = currentRehearsal();
   if (rehearsal) return (await rehearsal.step(name, cases, kind)) as T;
-  const record: RunRecord = { id: ++lastRunId, facts: {} };
+  const record: RunRecord = { id: ++lastRunId, facts: {}, name };
   const parent = records.getStore()?.id;
   logChangedRefs("step start", record.id);
   logEvent({
@@ -130,6 +130,13 @@ export function noteStep(event: string, facts: Record<string, unknown>): void {
 
 export function currentStepId(): number | undefined {
   return records.getStore()?.id;
+}
+
+export function currentStep(): { id: number; name: string } | undefined {
+  const record = records.getStore();
+  return record?.name === undefined
+    ? undefined
+    : { id: record.id, name: record.name };
 }
 
 export function isNotOk(result: unknown): boolean {

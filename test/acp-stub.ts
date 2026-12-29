@@ -135,6 +135,17 @@ agent({ name: "stub" })
       await say(`Request from: ${said.join(", ")}${kept}`);
       return { stopReason: "end_turn" };
     }
+    if (word === "beat") {
+      for (let i = 0; i < 12; i++) {
+        await Bun.sleep(250);
+        await client.notify(methods.client.session.update, {
+          sessionId: "s",
+          update: { sessionUpdate: "tool_call_update", toolCallId: "t" },
+        });
+      }
+      await say("done");
+      return { stopReason: "end_turn" };
+    }
     if (word === "slow") {
       await say("Thinking slowly");
       cancelled = Promise.withResolvers<void>();

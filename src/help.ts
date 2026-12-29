@@ -50,10 +50,12 @@ Log: each start of run, chat, or once keeps a session folder, also in a pipe and
 --quiet. It is ~/.local/state/dynast/<project>/<time>-<id>/, or under XDG_STATE_HOME if that is set,
 where <project> is the folder of dynast.config.ts, or else this folder. It holds:
   events.jsonl       The session and its Git commit, each step's start and end,
-                     waits for a person, and changes of refs
+                     waits for a person, silences, and changes of refs
   chat.md            The conversation, when there was a chat
   output.log         All output of agents and commands
   dynast.config.ts   A copy, when it differs from the last commit
+Silence: an agent or sh step with no sign of life for 5 minutes is shown once and logged, and keeps
+running. DYNAST_SILENT_AFTER sets the seconds, and 0 turns it off.
 When output is shortened, the first step prints the path of output.log. Dynast does not delete old logs.
 Exit code: 0 when the graph ends, 1 when it throws. From the box, 0 when you leave it.
 Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds

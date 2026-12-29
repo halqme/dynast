@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { logEvent, logText } from "./log.ts";
+import { holdForPerson } from "./silence.ts";
 import { type BlockedOn, statusReport } from "./status.ts";
 import { currentStepId } from "./step.ts";
 import { formatDuration, isStyled, oneLine, paint } from "./style.ts";
@@ -127,8 +128,10 @@ export function question<T extends string>(
   signal?: AbortSignal,
   field?: string,
 ): Promise<T | undefined> {
+  const release = holdForPerson();
   const answer = asking.then(() => read(text, choices, kind, signal, field));
   asking = answer.catch(() => {});
+  void asking.then(release);
   return answer;
 }
 

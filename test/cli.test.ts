@@ -1580,3 +1580,89 @@ export default async () => { await commit("one"); };`,
     );
   });
 });
+
+describe("silence", () => {
+  const silences = () =>
+    readEvents()
+      .filter((each) => each.event.startsWith("silence"))
+      .map(({ time: _, ...rest }) => rest);
+
+  function startSilent(args: string[], agent = stub) {
+    return Bun.spawn([...program, ...args], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        DYNAST_AGENT: agent,
+        XDG_STATE_HOME: join(dir, "state"),
+        DYNAST_SILENT_AFTER: "1",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  }
+
+  test("an agent that hangs is reported on screen and in the log, and is left running", async () => {
+    const child = startSilent(["once", "slow"]);
+    let shown = "";
+    for await (const chunk of child.stderr) {
+      shown += new TextDecoder().decode(chunk);
+      if (shown.includes("No sign of life")) break;
+    }
+    expect(shown).toContain("No sign of life from “Ask the agent” for 1s");
+    expect(silences()).toEqual([{ event: "silence start", step: 1 }]);
+    await Bun.sleep(1500);
+    expect(child.exitCode).toBeNull();
+    expect(silences()).toHaveLength(1);
+    child.kill("SIGINT");
+    expect(await child.exited).toBe(130);
+  });
+
+  test("a command that goes on after a silence ends it, and its result is unchanged", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { sh } from "dynast";
+export default async () => {
+  const { ok, out } = await sh("sleep 2; echo late; sleep 2");
+  return ok + out;
+};`,
+    );
+    const child = startSilent(["run", "x"]);
+    expect(await new Response(child.stdout).text()).toBe("truelate\n");
+    const step = silences()[0]?.step;
+    expect(step).toBeNumber();
+    expect(silences()).toEqual([
+      { event: "silence start", step },
+      { event: "silence end", step, ms: expect.any(Number) },
+      { event: "silence start", step },
+      { event: "silence end", step, ms: expect.any(Number) },
+    ]);
+    expect(silences()[1]?.ms).toBeGreaterThanOrEqual(1900);
+  });
+
+  test("any message from the agent is a sign of life, even one that shows nothing", async () => {
+    const child = startSilent(["once", "beat"]);
+    expect(await child.exited).toBe(0);
+    expect(silences()).toEqual([]);
+  });
+
+  test("waiting for a person is not silence", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { agent, ask } from "dynast";
+export default async () => {
+  await ask("Go?", ["Yes"]);
+  await agent("a", "permit");
+};`,
+    );
+    const child = startSilent(["run", "x"]);
+    await Bun.sleep(2000);
+    child.stdin.write("Yes\n");
+    await child.stdin.flush();
+    await Bun.sleep(2500);
+    child.stdin.write("Allow\n");
+    await child.stdin.flush();
+    expect(await child.exited).toBe(0);
+    expect(silences()).toEqual([]);
+  });
+});

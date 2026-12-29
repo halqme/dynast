@@ -9,6 +9,7 @@ import * as dynast from "./index.ts";
 import { logEvent, logFailure, openSession } from "./log.ts";
 import { killAllTrees } from "./process.ts";
 import { abandonSteps, setDetail } from "./progress.ts";
+import { endSilences, silentAfter } from "./silence.ts";
 import { runAndLogGraph, subgraphName } from "./step.ts";
 import { skillList, skills } from "./skills.ts";
 import { cancelWait, showOutcome } from "./terminal.ts";
@@ -343,7 +344,10 @@ async function main([command, ...given]: string[]): Promise<number> {
     console.log(help);
     return 0;
   }
-  if (LOGGED.has(command)) startSession();
+  if (LOGGED.has(command)) {
+    silentAfter();
+    startSession();
+  }
   if (command === "run") {
     await run(words);
     return 0;
@@ -419,6 +423,7 @@ function isDeliberate(error: unknown): error is Error {
 
 function finish(code: number): never {
   cancelWait();
+  endSilences();
   logEvent({ event: "end", code });
   killAllTrees();
   process.exit(code);
