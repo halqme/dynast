@@ -1,5 +1,6 @@
 /// <reference types="bun" preserve="true" />
 import { connect } from "./acp.ts";
+import { defaultAgent } from "./agents.ts";
 import { streamAndCollect } from "./process.ts";
 import { keepAnswer, keepFailureTail, showStep } from "./progress.ts";
 import { runStep } from "./step.ts";
@@ -120,11 +121,6 @@ export function acp(command: string): Launch {
 }
 
 function defaultLaunch(): Launch {
-  const command = process.env.DYNAST_AGENT?.trim();
-  if (command?.startsWith("acp:")) return acp(command.slice("acp:".length));
-  if (command) return cli(command);
-  if (Bun.which("claude-agent-acp")) return acp("claude-agent-acp");
-  throw new Error(
-    "claude-agent-acp is missing. Install it with `npm install -g @agentclientprotocol/claude-agent-acp`, or name another agent in DYNAST_AGENT",
-  );
+  const { protocol, command } = defaultAgent();
+  return protocol === "acp" ? acp(command) : cli(command);
 }

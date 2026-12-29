@@ -83,12 +83,13 @@ In the chart, a label such as `ok: false (visit 4)` means that the edge is first
 | `dynast run <name> [args...]`        | Runs a graph by name. The words become its arguments, all strings, and missing ones are `undefined` |
 | `dynast check [files...]`            | Follows every path, and prints Mermaid to stdout and messages to stderr                             |
 | `dynast view [files...]`             | The same, with the chart drawn as text                                                              |
-| `dynast agent "request"`             | Asks an agent once, and prints the answer                                                           |
+| `dynast once "request"`              | Asks an agent once, and prints the answer. `dynast agent` is its old name                           |
+| `dynast chat`                        | Talks with an ACP agent that remembers the conversation, then hands one request to a graph          |
 | `dynast ask "question" [answers...]` | Exits 0 for the first answer, and 1 for any other. The answers are Yes and No unless you give some  |
 | `dynast skill [name]`                | Prints a skill. Without a name, prints `dynast`                                                     |
 | `dynast help [command]`              | Explains one command, or lists them all. `dynast <command> --help` does the same                    |
 
-`run` and `agent` take `--verbose` or `--quiet` before their other words. In a terminal, only the last lines of a running step are shown, and what stays is one line for each step, the answers of agents, and the last 12 lines of a failed `sh`. `--verbose` keeps all output. Outside a terminal all output is printed, and `--quiet` shortens it. When output is shortened, all of it goes to a log file, whose path is printed at the first step. What a step returns is never shortened.
+`run` and `once` take `--verbose` or `--quiet` before their other words. In a terminal, only the last lines of a running step are shown, and what stays is one line for each step, the answers of agents, and the last 12 lines of a failed `sh`. `--verbose` keeps all output. Outside a terminal all output is printed, and `--quiet` shortens it. When output is shortened, all of it goes to a log file, whose path is printed at the first step. What a step returns is never shortened.
 
 A single word after `run` that matches a graph runs that graph. Anything else is the request for the default graph, and must be in quotes.
 

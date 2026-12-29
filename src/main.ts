@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { defaultAgent } from "./agents.ts";
 import { check, type Graph, route } from "./check.ts";
 import { commandHelp, overview } from "./help.ts";
 import * as dynast from "./index.ts";
@@ -11,6 +12,7 @@ import { skillList, skills } from "./skills.ts";
 import { showOutcome } from "./terminal.ts";
 
 const GRAPH_FILE = "dynast.config.ts";
+const MODE_THAT_ASKS_FIRST = "default";
 
 class UserFacingError extends Error {}
 
@@ -87,21 +89,80 @@ async function composeForAgent() {
   return askAgent(composed.request);
 }
 
+function listGraphs(graphs: Map<string, Graph>) {
+  return [...graphs]
+    .sort(([a], [b]) => (a === "default" ? -1 : b === "default" ? 1 : 0))
+    .map(([name, graph]) => ({
+      graph,
+      isDefault: name === "default",
+      label: name === "default" ? `${graph.name || "default"} (default)` : name,
+    }));
+}
+
 async function composeForGraph(graphs: Map<string, Graph>): Promise<unknown> {
   const { compose } = await import("./composer.ts");
-  const entries = [...graphs].sort(([a], [b]) =>
-    a === "default" ? -1 : b === "default" ? 1 : 0,
-  );
+  const listed = listGraphs(graphs);
   const targets = await Promise.all(
-    entries.map(async ([name, graph]) => ({
-      label: name === "default" ? `${graph.name || "default"} (default)` : name,
+    listed.map(async ({ label, graph }) => ({
+      label,
       steps: await route(graph),
     })),
   );
   const composed = await compose(targets);
   if (composed === undefined) return quit();
-  const [, graph] = entries[composed.target] as [string, Graph];
-  return graph(composed.request);
+  return (listed[composed.target] as (typeof listed)[number]).graph(
+    composed.request,
+  );
+}
+
+async function printResult(result: unknown) {
+  if (typeof result === "string") await Bun.write(Bun.stdout, `${result}\n`);
+}
+
+async function startChat(words: string[]) {
+  if (words.length > 0)
+    throw new UserFacingError(
+      "dynast chat takes no request. Write it in the chat",
+    );
+  if (!canCompose())
+    throw new UserFacingError(
+      "dynast chat needs a terminal for stdin, stdout, and stderr",
+    );
+  const agent = defaultAgent();
+  if (agent.protocol !== "acp")
+    throw new UserFacingError(
+      `dynast chat needs an agent that speaks ACP, because it keeps a conversation. DYNAST_AGENT names "${agent.command}", which answers once. Name an ACP agent as "acp:<command>"`,
+    );
+  const file = findGraphFile();
+  const listed = file ? listGraphs(await loadGraphs(file)) : [];
+  const targets = listed.map(({ label, graph, isDefault }) => ({
+    label,
+    isDefault,
+    graph,
+    steps: () => route(graph),
+  }));
+  const [{ chat }, { openSession }] = await Promise.all([
+    import("./chat.ts"),
+    import("./acp.ts"),
+  ]);
+  const handover = await chat({
+    agentName: agent.command,
+    async open(events) {
+      const session = await openSession(
+        agent.command.trim().split(/\s+/),
+        events,
+      );
+      await session.chooseMode([MODE_THAT_ASKS_FIRST]);
+      return session;
+    },
+    usual: targets.find((target) => target.isDefault),
+    others: targets.filter((target) => !target.isDefault),
+    hasGraphs: file !== undefined,
+  });
+  if (handover === undefined) return quit();
+  const chosen = targets.find((target) => target === handover.target);
+  if (chosen === undefined) return askAgent(handover.request);
+  await printResult(await chosen.graph(handover.request));
 }
 
 async function run(words: string[]) {
@@ -124,7 +185,7 @@ async function run(words: string[]) {
     const [graph, args] = choose(graphs, words);
     result = await graph(...args);
   }
-  if (typeof result === "string") await Bun.write(Bun.stdout, `${result}\n`);
+  await printResult(result);
 }
 
 type Draw = (diagram: string) => string | Promise<string>;
@@ -176,7 +237,8 @@ function takeLeadingOptions(words: string[]): string[] {
 }
 
 async function main([command, ...given]: string[]): Promise<number> {
-  const takesOptions = command === "run" || command === "agent";
+  const takesOptions =
+    command === "run" || command === "once" || command === "agent";
   const words = takesOptions ? takeLeadingOptions(given) : given;
   const [first, ...rest] = words;
   if (command === undefined) {
@@ -199,11 +261,20 @@ async function main([command, ...given]: string[]): Promise<number> {
     await run(words);
     return 0;
   }
-  if (command === "agent" && words.length === 0 && canCompose()) {
+  if (command === "chat") {
+    await startChat(words);
+    return 0;
+  }
+  if (command === "agent")
+    console.error(
+      "dynast agent is now dynast once. The old name goes away in a later version",
+    );
+  const isOnce = command === "once" || command === "agent";
+  if (isOnce && words.length === 0 && canCompose()) {
     await composeForAgent();
     return 0;
   }
-  if (command === "agent" && first !== undefined && rest.length === 0) {
+  if (isOnce && first !== undefined && rest.length === 0) {
     await askAgent(first);
     return 0;
   }

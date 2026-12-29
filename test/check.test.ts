@@ -267,7 +267,15 @@ test("--help explains a command instead of running it", async () => {
     join(dir, "dynast.config.ts"),
     `export default function graph() { return "the graph ran"; }`,
   );
-  for (const command of ["run", "check", "view", "agent", "ask", "skill"]) {
+  for (const command of [
+    "chat",
+    "run",
+    "check",
+    "view",
+    "once",
+    "ask",
+    "skill",
+  ]) {
     const { out, code } = dynast(command, "--help");
     expect(out).toStartWith("dynast ");
     expect(out).toContain(`dynast ${command} `);
@@ -275,6 +283,16 @@ test("--help explains a command instead of running it", async () => {
     expect(code).toBe(0);
   }
   expect(dynast("help", "nope").code).toBe(1);
+});
+
+test("the overview leaves out ask and the old name of once, which still have help", () => {
+  const { out } = dynast("help");
+  expect(out).toContain("dynast chat ");
+  expect(out).toContain("dynast once ");
+  expect(out).not.toContain("dynast ask ");
+  expect(out).not.toContain("dynast agent ");
+  expect(dynast("help", "ask").out).toStartWith("dynast ask ");
+  expect(dynast("help", "agent").out).toBe(dynast("help", "once").out);
 });
 
 test("the reference lists every part", () => {

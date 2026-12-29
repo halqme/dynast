@@ -123,7 +123,7 @@ test("without a graph file, it says so and asks an agent", async () => {
 
 test("agent prints the answer to stdout and progress to stderr", async () => {
   await put("agent", `#!/bin/sh\necho progress >&2\necho "$1"\necho "$2"`);
-  const { out, err, code } = await dynast(["agent", "a space\nand a newline"], {
+  const { out, err, code } = await dynast(["once", "a space\nand a newline"], {
     agent: `${join(dir, "agent")}  --flag`,
   });
   expect({ out, code }).toEqual({
@@ -135,13 +135,13 @@ test("agent prints the answer to stdout and progress to stderr", async () => {
 
 test("a failing agent exits 1 with the tail of its output", async () => {
   await put("agent", `#!/bin/sh\necho sign in first\nexit 3`);
-  const { out, err, code } = await dynast(["agent", "x"]);
+  const { out, err, code } = await dynast(["once", "x"]);
   expect({ out, code }).toEqual({ out: "", code: 1 });
   expect(err).toMatch(/exited with 3\nsign in first/);
 });
 
 test("a missing agent command exits 1", async () => {
-  const { err, code } = await dynast(["agent", "x"]);
+  const { err, code } = await dynast(["once", "x"]);
   expect(code).toBe(1);
   expect(err).toContain(join(dir, "agent"));
 });
@@ -514,7 +514,7 @@ test("in the composer, Tab gives the request to another graph", async () => {
   expect(screen).toContain("review:12:normal");
 });
 
-test.each([["run"], ["agent"]])(
+test.each([["run"], ["once"]])(
   "without a graph file, %p writes a request for an agent",
   async (command) => {
     await put("agent", `#!/bin/sh\nprintf 'answer to %s' "$1"`);
@@ -569,7 +569,7 @@ test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
       "agent",
       `#!/bin/sh\nsleep 60 &\necho $! > child\necho $$ > parent\nwait`,
     );
-    const child = start(["agent", "x"]);
+    const child = start(["once", "x"]);
     while (!existsSync(join(dir, "parent"))) await Bun.sleep(20);
     await Bun.sleep(50);
     child.kill(signal);
@@ -653,7 +653,7 @@ test("without a terminal, all output stays, and --quiet shortens it", async () =
 test("in a terminal, only the answer of an agent stays, and a question leaves no live lines", async () => {
   const stub = `acp:${process.execPath} ${join(import.meta.dir, "acp-stub.ts")}`;
   const { left, code } = await inTerminal(
-    ["agent", "permit"],
+    ["once", "permit"],
     "\r",
     undefined,
     stub,
@@ -707,4 +707,173 @@ test("an unknown option starts nothing, and a graph still gets its own", async (
   expect((await dynast(["run", "review", "12", "--quiet"])).out).toBe(
     "review:12:--quiet\n",
   );
+});
+
+const chatAgent = `acp:${process.execPath} ${join(import.meta.dir, "acp-stub.ts")}`;
+const SEND = "\x1b\r";
+const READY = "Ctrl+C twice to leave";
+
+function chatIn(keys: [prompt: string, keys: string][]) {
+  return inTerminal(["chat"], keys, undefined, chatAgent);
+}
+
+test("a chat remembers earlier messages and hands a request to the default graph", async () => {
+  await put("dynast.config.ts", graphs);
+  const { screen, code, statuses } = await chatIn([
+    [READY, `first${SEND}`],
+    ["finished", `second${SEND}`],
+    ["finished", "\t"],
+    ["What next with this request?", "\r"],
+  ]);
+  expect(code).toBe(0);
+  expect(screen).toContain("❯ first");
+  expect(screen).toContain("・tool");
+  expect(screen).toContain("Request from: first, second");
+  expect(screen).toContain("1) Run fix (default)");
+  expect(screen).toContain("2) Run another graph (2)");
+  expect(screen).toContain("? Request for fix (default)");
+  expect(screen).toContain("fix:Request from: first, second");
+  expect(statuses).toContain("blocked/question: Write a message");
+  expect(statuses).toContain("working: Thinking");
+  expect(statuses.at(-1)).toBe("done");
+});
+
+test("a chat switches Claude Code to the mode that asks before changes", async () => {
+  const { screen } = await chatIn([
+    [READY, `mode${SEND}`],
+    ["mode: ", "\x03\x03"],
+  ]);
+  expect(screen).toContain("mode: default");
+});
+
+test("the first message of a chat tells the agent to change nothing unasked", async () => {
+  const { screen } = await chatIn([
+    [READY, `told${SEND}`],
+    ["]", "\x03\x03"],
+  ]);
+  expect(screen.replace(/\s+/g, " ")).toContain("Do not change files");
+});
+
+test.each([
+  ["Enter refuses", "\r", "no", "(don't allow)"],
+  ["2 allows once", "2\r", "ok", "(allow once)"],
+])(
+  "in a chat, a permission offers only this once, and %s",
+  async (_, keys, answer, shown) => {
+    const { screen } = await chatIn([
+      [READY, `permit${SEND}`],
+      ["Esc to stop the answer", keys],
+      [READY, "\x03\x03"],
+    ]);
+    expect(screen).toContain("1) Don't allow");
+    expect(screen).toContain("2) Allow once");
+    expect(screen).not.toContain("Always allow");
+    expect(screen).toContain(`tool ${shown}`);
+    expect(screen).toMatch(new RegExp(`\\n${answer}\\r*\\n`));
+  },
+);
+
+test("Esc stops an answer and keeps what it said", async () => {
+  const { screen, code } = await chatIn([
+    [READY, `slow${SEND}`],
+    ["Thinking slowly", "\x1b"],
+    ["Stopped.", `mode${SEND}`],
+    ["mode: ", "\x03\x03"],
+  ]);
+  expect(code).toBe(0);
+  expect(screen).toContain(
+    "Stopped. What it said so far stays in the conversation",
+  );
+  expect(screen).toContain("mode: default");
+});
+
+test("when the agent fails, the message goes back to the box, and a new agent hears the conversation", async () => {
+  const { screen } = await chatIn([
+    [READY, `hello${SEND}`],
+    ["finished", `crash${SEND}`],
+    ["back in the box", "\x15told"],
+    ["told", SEND],
+    ["]", "\x03\x03"],
+  ]);
+  expect(screen).toContain("why it broke");
+  const told = screen.replace(/\s+/g, " ");
+  expect(told).toContain("This is the conversation so far");
+  expect(told).toContain("Person: hello");
+});
+
+test("without a graph file, a chat hands the request to an agent once", async () => {
+  const { screen, code } = await chatIn([
+    [READY, `plan${SEND}`],
+    ["finished", "\t"],
+    ["What next with this request?", "\r"],
+  ]);
+  expect(code).toBe(0);
+  expect(screen).toContain("1) Ask an agent once");
+  expect(screen).not.toContain("Run another graph");
+  expect(screen).toContain("? Request for an agent");
+});
+
+test("a graph is found by part of its name, a few at a time", async () => {
+  const names = Array.from({ length: 20 }, (_, i) => `job${i}`);
+  await put(
+    "dynast.config.ts",
+    `${names.map((name) => `export async function ${name}(r) { return "${name}:" + r; }`).join("\n")}
+export async function release(r) { return "release:" + r; }
+export async function review(r) { return "review:" + r; }`,
+  );
+  const { screen, code } = await chatIn([
+    [READY, `plan${SEND}`],
+    ["finished", "\t"],
+    ["What next with this request?", "\r"],
+    ["Which graph?", "\x1b[B"],
+    ["2 of 22", "re"],
+    ["Which graph? re", "\x1b[B\r"],
+  ]);
+  expect(code).toBe(0);
+  expect(screen).toContain("1) Run a graph (22)");
+  expect(screen).not.toContain("job7");
+  expect(screen).toContain("review:Request from: plan");
+});
+
+test("a request edited in the editor goes to the graph, and the next request keeps the edits", async () => {
+  await put("dynast.config.ts", graphs);
+  await put("edit", `#!/bin/sh\nprintf 'edited by hand' > "$1"`);
+  process.env.VISUAL = join(dir, "edit");
+  try {
+    const { screen } = await chatIn([
+      [READY, `plan${SEND}`],
+      ["finished", "\t"],
+      ["What next with this request?", "3\r"],
+      ["edited by hand", "4\r"],
+      [READY, `more${SEND}`],
+      ["finished", "\t"],
+      ["What next with this request?", "\r"],
+    ]);
+    expect(screen).toContain("2) Run another graph (2)");
+    expect(screen).toContain("3) Edit it in edit");
+    expect(screen).toContain(
+      "fix:Request from: plan, more, keeping edited by hand",
+    );
+  } finally {
+    delete process.env.VISUAL;
+  }
+});
+
+test("a chat needs an agent that speaks ACP", async () => {
+  const { screen, code } = await inTerminal(["chat"]);
+  expect(code).toBe(1);
+  expect(screen).toContain("needs an agent that speaks ACP");
+});
+
+test("a chat needs a terminal", async () => {
+  const { err, code } = await dynast(["chat"], { agent: chatAgent });
+  expect(code).toBe(1);
+  expect(err).toContain("needs a terminal");
+});
+
+test("agent still works under its old name, and says the new one", async () => {
+  await put("agent", `#!/bin/sh\necho "answer:$1"`);
+  const { out, err, code } = await dynast(["agent", "x"]);
+  expect({ out, code }).toEqual({ out: "answer:x\n", code: 0 });
+  expect(err).toContain("dynast agent is now dynast once");
 });

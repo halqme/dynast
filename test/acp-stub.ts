@@ -5,15 +5,34 @@ import {
   PROTOCOL_VERSION,
 } from "@agentclientprotocol/sdk";
 
+const told: string[] = [];
+let mode = "auto";
+let cancelled = Promise.withResolvers<void>();
+
 agent({ name: "stub" })
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
   }))
-  .onRequest(methods.agent.session.new, () => ({ sessionId: "s" }))
+  .onRequest(methods.agent.session.new, () => ({
+    sessionId: "s",
+    modes: {
+      currentModeId: mode,
+      availableModes: [
+        { id: "auto", name: "Auto" },
+        { id: "default", name: "Manual" },
+      ],
+    },
+  }))
+  .onRequest(methods.agent.session.setMode, ({ params }) => {
+    mode = params.modeId;
+    return {};
+  })
+  .onNotification(methods.agent.session.cancel, () => cancelled.resolve())
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const [first] = params.prompt;
-    const [word, name = ""] =
-      first?.type === "text" ? first.text.split(" ") : [];
+    const text = first?.type === "text" ? first.text : "";
+    const [word, name = ""] = (text.split("\n").at(-1) ?? "").split(" ");
+    told.push(text);
     const say = (text: string) =>
       client.notify(methods.client.session.update, {
         sessionId: "s",
@@ -26,6 +45,31 @@ agent({ name: "stub" })
     if (word === "crash") {
       console.error("why it broke");
       process.exit(7);
+    }
+    if (word === "mode") {
+      await say(`mode: ${mode}`);
+      return { stopReason: "end_turn" };
+    }
+    if (word === "told") {
+      await say(JSON.stringify(told));
+      return { stopReason: "end_turn" };
+    }
+    if (text.startsWith("Write what this conversation settled")) {
+      const said = told
+        .slice(0, -1)
+        .filter((each) => !each.startsWith("Write"))
+        .map((each) => each.split("\n").at(-1));
+      const kept = text.includes("rewrote")
+        ? `, keeping ${text.split("\n").at(-1)}`
+        : "";
+      await say(`Request from: ${said.join(", ")}${kept}`);
+      return { stopReason: "end_turn" };
+    }
+    if (word === "slow") {
+      await say("Thinking slowly");
+      cancelled = Promise.withResolvers<void>();
+      await cancelled.promise;
+      return { stopReason: "cancelled" };
     }
     await say("About to use it.");
     await client.notify(methods.client.session.update, {
@@ -45,6 +89,7 @@ agent({ name: "stub" })
           options: [
             { optionId: "ok", name: "Allow", kind: "allow_once" },
             { optionId: "no", name: "Deny", kind: "reject_once" },
+            { optionId: "always", name: "Always allow", kind: "allow_always" },
           ],
         },
         word === "elsewhere"

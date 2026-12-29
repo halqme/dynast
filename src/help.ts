@@ -4,14 +4,13 @@ export const overview = `Dynast runs graphs of agents. A graph is a TypeScript f
 the code decides what happens next, and agents do the work inside each step.
 
 Usage:
+  dynast chat                    Talk with an agent to settle a request, then hand it to a graph
   dynast run "request"           Run the default graph
   dynast run <name> [args...]    Run a named graph
   dynast run                     Write a request in the terminal, and pick the graph with Tab
   dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
   dynast view [files...]         Do the same as check, but draw the chart as text
-  dynast agent ["request"]       Ask an agent once, without a graph
-  dynast ask "question" [answers...]
-                                 Ask a person. Exits 0 for the first answer, 1 for any other
+  dynast once ["request"]        Ask an agent once, without a graph
   dynast skill [name]            Print a guide for agents
   dynast help <command>          Explain one command
 
@@ -65,7 +64,29 @@ Exit code: 1 when there is an error, 0 otherwise.
 A clean result does not prove that every branch was followed. When one is missing from the chart,
 or a message is unclear, see "How the checker works" in \`dynast skill dynast-reference\`.`;
 
-const agent = `dynast agent ["request"]    Ask an agent once, without a graph
+const chat = `dynast chat    Talk with an agent to settle a request, then hand it to a graph
+
+For the time before a graph runs, such as settling the requirements or a design. The agent
+remembers the conversation until you leave, and nothing is kept after that.
+The agent reads files freely. Before it changes anything, you are asked, and "Don't allow" is
+chosen first. With claude-agent-acp, the chat switches it to the mode that asks before changes.
+What Claude Code's own settings already allow may still go through without a question.
+
+Enter starts a new line, and Meta+Enter or Cmd+Enter sends. Esc stops an answer.
+When an answer fails, the conversation stays, and your message goes back to the box.
+Ctrl+C, or Ctrl+D in an empty box, pressed twice, leaves.
+
+Tab turns the conversation into one request, and shows it. Then choose:
+  Run <graph> (default)   \`export default\` gets the request
+  Run another graph       Type part of a name to find it
+  Ask an agent once       Without a dynast.config.ts, in place of the graphs
+  Edit it in <editor>     Opens $VISUAL, or $EDITOR, or vi. Save and close it to come back
+  Keep talking            Say what to change, and press Tab again. Your edits are kept
+
+Agent: the one that steps use, which must speak ACP. See DYNAST_AGENT in \`dynast help run\`.
+The chat opens only when stdin, stdout, and stderr are all a terminal.`;
+
+const once = `dynast once ["request"]    Ask an agent once, without a graph
 
 Uses the same agent as steps do. See DYNAST_AGENT in \`dynast help run\`.
 Without a request, a box opens for writing one, as for \`dynast run\`.
@@ -74,9 +95,11 @@ Takes --verbose and --quiet before the request, and shortens output and logs it 
 Output: the answer goes to stdout, and progress to stderr.
 Exit code: 1 when the agent fails, 0 otherwise.
 
-  until make test; do dynast agent "Fix the failing tests"; done`;
+  until make test; do dynast once "Fix the failing tests"; done
 
-const ask = `dynast ask "question" [answers...]    Ask a person
+\`dynast agent\` is the old name of this command. It still works, and goes away in a later version.`;
+
+const ask = `dynast ask "question" [answers...]    Ask a person, for shell scripts
 
 The answers are Yes and No unless you give others.
 Exit code: 0 for the first answer, 1 for any other, or when stdin is closed.
@@ -94,7 +117,9 @@ export const commandHelp = new Map([
   ["run", run],
   ["check", check],
   ["view", check],
-  ["agent", agent],
+  ["chat", chat],
+  ["once", once],
+  ["agent", once],
   ["ask", ask],
   ["skill", skill],
 ]);

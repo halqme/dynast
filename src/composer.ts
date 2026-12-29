@@ -6,6 +6,7 @@ import {
   ProcessTerminal,
   setKeybindings,
   Text,
+  type TUI,
   TUI_KEYBINDINGS,
   TuiMainScreen,
   truncateToWidth,
@@ -19,6 +20,29 @@ export type Target = { label: string; steps?: readonly string[] };
 const plain = (text: string) => text;
 const QUIT_WINDOW_MS = 2000;
 const SEND_HINT = "Meta+Enter to send";
+
+export function writingBox(tui: TUI): Editor {
+  setKeybindings(
+    new KeybindingsManager(TUI_KEYBINDINGS, {
+      "tui.input.newLine": ["enter", "shift+enter", "ctrl+j"],
+      "tui.input.submit": [],
+    }),
+  );
+  return new Editor(tui, {
+    borderColor: (line) => paint("dim", line),
+    selectList: {
+      selectedPrefix: plain,
+      selectedText: plain,
+      description: plain,
+      scrollInfo: plain,
+      noMatch: plain,
+    },
+  });
+}
+
+export function isSendKey(data: string): boolean {
+  return matchesKey(data, "alt+enter") || matchesKey(data, "super+enter");
+}
 
 /**
  * Lets a person write a request over several lines, and pick with Tab which of `targets` gets it.
@@ -39,23 +63,7 @@ export function compose(
       routeLine ? [truncateToWidth(routeLine, width, "…")] : [],
     invalidate: () => {},
   };
-  // Enter writes a line, as in a document. Sending is deliberate, so it takes a modifier.
-  setKeybindings(
-    new KeybindingsManager(TUI_KEYBINDINGS, {
-      "tui.input.newLine": ["enter", "shift+enter", "ctrl+j"],
-      "tui.input.submit": [],
-    }),
-  );
-  const editor = new Editor(tui, {
-    borderColor: (line) => paint("dim", line),
-    selectList: {
-      selectedPrefix: plain,
-      selectedText: plain,
-      description: plain,
-      scrollInfo: plain,
-      noMatch: plain,
-    },
-  });
+  const editor = writingBox(tui);
   const hint = new Text(paint("dim", SEND_HINT), 0, 0);
   const label = () => (targets[target] as Target).label;
   const show = () => {
@@ -133,7 +141,7 @@ export function compose(
       return { consume: true };
     }
     if (quitArmed) disarm();
-    if (matchesKey(data, "alt+enter") || matchesKey(data, "super+enter")) {
+    if (isSendKey(data)) {
       const request = editor.getExpandedText().trim();
       if (request) leave(request);
       return { consume: true };

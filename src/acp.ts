@@ -3,15 +3,35 @@ import {
   methods,
   ndJsonStream,
   PROTOCOL_VERSION,
+  type PermissionOption,
+  type StopReason,
 } from "@agentclientprotocol/sdk";
 import { trackProcessTree } from "./process.ts";
 import { stepOutput } from "./progress.ts";
 import { question } from "./terminal.ts";
 
-export async function connect(
+export type SessionEvents = {
+  prose(text: string): void;
+  tool(id: string, title: string): void;
+  permission(
+    title: string,
+    options: readonly PermissionOption[],
+    signal: AbortSignal,
+  ): Promise<string | undefined>;
+};
+
+export type Session = {
+  prompt(text: string): Promise<{ stopReason: StopReason; answer: string }>;
+  /** Asks the agent to stop the turn in progress, which then ends with "cancelled". */
+  cancel(): void;
+  chooseMode(ids: readonly string[]): Promise<boolean>;
+  close(): void;
+};
+
+export async function openSession(
   command: string[],
-  request: string,
-): Promise<string> {
+  events: SessionEvents,
+): Promise<Session> {
   const child = Bun.spawn(command, {
     stdin: "pipe",
     stdout: "pipe",
@@ -28,11 +48,20 @@ export async function connect(
       );
     }
   })();
+  const explain = async (error: unknown) => {
+    killAgent();
+    await stderrClosed;
+    const reason = error instanceof Error ? error.message : String(error);
+    return new Error(
+      [reason.includes(name) ? reason : `${name}: ${reason}`, stderrTail.trim()]
+        .filter(Boolean)
+        .join("\n"),
+      { cause: error },
+    );
+  };
 
   let answer = "";
-  const output = stepOutput();
   const titles = new Map<string, string>();
-
   const app = client({ name: "dynast" })
     .onNotification(methods.client.session.update, ({ params: { update } }) => {
       if (
@@ -42,37 +71,31 @@ export async function connect(
         const { text } = update.content;
         if (!text) return;
         answer += text;
-        output.prose(text);
+        events.prose(text);
       } else if (update.sessionUpdate === "tool_call") {
         answer = "";
         titles.set(update.toolCallId, update.title);
-        output.tool(update.toolCallId, update.title);
+        events.tool(update.toolCallId, update.title);
       } else if (update.sessionUpdate === "tool_call_update" && update.title) {
         if (titles.get(update.toolCallId) !== update.title)
-          output.tool(update.toolCallId, update.title);
+          events.tool(update.toolCallId, update.title);
         titles.set(update.toolCallId, update.title);
       }
     })
     .onRequest(
       methods.client.session.requestPermission,
       async ({ params, signal }) => {
-        output.endProse();
         const { toolCall, options } = params;
         const title =
           toolCall.title ??
           titles.get(toolCall.toolCallId) ??
           toolCall.toolCallId;
-        const chosen = await question(
-          `Allow? ${title}`,
-          options.map((option) => option.name),
-          "permission",
-          signal,
-        );
-        const option = options.find((option) => option.name === chosen);
+        const optionId = await events.permission(title, options, signal);
         return {
-          outcome: option
-            ? { outcome: "selected", optionId: option.optionId }
-            : { outcome: "cancelled" },
+          outcome:
+            optionId === undefined
+              ? { outcome: "cancelled" }
+              : { outcome: "selected", optionId },
         };
       },
     );
@@ -83,39 +106,85 @@ export async function connect(
       await child.stdin.flush();
     },
   });
-  try {
-    const { stopReason } = await app.connectWith(
-      ndJsonStream(toAgent, child.stdout),
-      async (agent) => {
-        await agent.request(methods.agent.initialize, {
-          protocolVersion: PROTOCOL_VERSION,
-          clientInfo: { name: "dynast", version: "0" },
-        });
-        const { sessionId } = await agent.request(methods.agent.session.new, {
-          cwd: process.cwd(),
-          mcpServers: [],
-        });
-        return agent.request(methods.agent.session.prompt, {
-          sessionId,
-          prompt: [{ type: "text", text: request }],
-        });
-      },
-    );
-    if (stopReason !== "end_turn")
-      throw new Error(`${name} stopped early: ${stopReason}`);
-    return answer.trim();
-  } catch (error) {
+  const connection = app.connect(ndJsonStream(toAgent, child.stdout));
+  const { agent } = connection;
+  const close = () => {
+    connection.close();
     killAgent();
-    await stderrClosed;
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      [reason.includes(name) ? reason : `${name}: ${reason}`, stderrTail.trim()]
-        .filter(Boolean)
-        .join("\n"),
-      { cause: error },
-    );
+  };
+  let sessionId: string;
+  let modes: readonly string[];
+  try {
+    await agent.request(methods.agent.initialize, {
+      protocolVersion: PROTOCOL_VERSION,
+      clientInfo: { name: "dynast", version: "0" },
+    });
+    const session = await agent.request(methods.agent.session.new, {
+      cwd: process.cwd(),
+      mcpServers: [],
+    });
+    sessionId = session.sessionId;
+    modes = session.modes?.availableModes.map((mode) => mode.id) ?? [];
+  } catch (error) {
+    close();
+    throw await explain(error);
+  }
+
+  return {
+    async prompt(text) {
+      answer = "";
+      try {
+        const { stopReason } = await agent.request(
+          methods.agent.session.prompt,
+          { sessionId, prompt: [{ type: "text", text }] },
+        );
+        return { stopReason, answer: answer.trim() };
+      } catch (error) {
+        close();
+        throw await explain(error);
+      }
+    },
+    cancel() {
+      void agent
+        .notify(methods.agent.session.cancel, { sessionId })
+        .catch(() => {});
+    },
+    async chooseMode(ids) {
+      const modeId = ids.find((id) => modes.includes(id));
+      if (modeId === undefined) return false;
+      await agent.request(methods.agent.session.setMode, { sessionId, modeId });
+      return true;
+    },
+    close,
+  };
+}
+
+export async function connect(
+  command: string[],
+  request: string,
+): Promise<string> {
+  const output = stepOutput();
+  const session = await openSession(command, {
+    prose: (text) => output.prose(text),
+    tool: (id, title) => output.tool(id, title),
+    async permission(title, options, signal) {
+      output.endProse();
+      const chosen = await question(
+        `Allow? ${title}`,
+        options.map((option) => option.name),
+        "permission",
+        signal,
+      );
+      return options.find((option) => option.name === chosen)?.optionId;
+    },
+  });
+  try {
+    const { stopReason, answer } = await session.prompt(request);
+    if (stopReason !== "end_turn")
+      throw new Error(`${command.join(" ")} stopped early: ${stopReason}`);
+    return answer;
   } finally {
     output.endProse();
-    killAgent();
+    session.close();
   }
 }

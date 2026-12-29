@@ -87,9 +87,18 @@ export function showOutcome(state: "done" | "error" | "idle"): void {
 
 /** Tells the terminal that the program waits for a person to write something. */
 export function showWaiting(text: string): void {
+  showStatus("blocked", text, "question");
+}
+
+export function showStatus(
+  state: "working" | "blocked",
+  text: string,
+  kind?: BlockedOn,
+): void {
   hasReportedStatus = true;
-  process.stderr.write(statusReport("blocked", text, "question"));
-  if (isStyled()) process.stderr.write(setTitle("Waiting for you"));
+  process.stderr.write(statusReport(state, text, kind));
+  const title = state === "blocked" ? "Waiting for you" : oneLine(text, 2);
+  if (isStyled()) process.stderr.write(setTitle(title));
 }
 
 function setTitle(title: string): string {

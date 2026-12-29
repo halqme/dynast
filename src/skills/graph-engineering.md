@@ -21,7 +21,7 @@ A prompt that says "always run the tests, and never commit while they fail" is a
 Start with the least structure that works.
 
 1. **One request.** The work fits in one session and a person looks at the result. A capable agent plans its own steps better than a fixed graph can.
-2. **One loop.** There is one clear check, and the agent tries until it passes: `until make test; do dynast agent "Fix the failing tests"; done`.
+2. **One loop.** There is one clear check, and the agent tries until it passes: `until make test; do dynast once "Fix the failing tests"; done`.
 3. **A graph.** The same phases come back for every request, and at least one of these holds:
    - A rule must never be skipped, such as a check before a release.
    - A step needs fresh eyes, such as a review by an agent that did not write the code.

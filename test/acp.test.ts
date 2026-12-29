@@ -46,7 +46,7 @@ async function dynast(
 }
 
 test("the answer is the text after the last tool call, and progress goes to stderr", async () => {
-  const { out, err, code } = await dynast(["agent", "work"]);
+  const { out, err, code } = await dynast(["once", "work"]);
   expect({ out, code }).toEqual({ out: "finished\n", code: 0 });
   expect(err).toContain("About to use it.\n  ・tool\nfinished");
 });
@@ -57,7 +57,7 @@ test.each([
 ])(
   "a permission request goes to a person, who answers %s",
   async (answer, out) => {
-    const result = await dynast(["agent", "permit"], [answer]);
+    const result = await dynast(["once", "permit"], [answer]);
     expect(result.out).toBe(out);
     expect(result.err).toContain("Allow? tool");
   },
@@ -110,7 +110,7 @@ test.each([
 ])(
   "%s: an unfinished turn exits 1 with the reason",
   async (request, launch, reason) => {
-    const { out, err, code } = await dynast(["agent", request], [], launch);
+    const { out, err, code } = await dynast(["once", request], [], launch);
     expect({ out, code }).toEqual({ out: "", code: 1 });
     expect(err).toContain(reason);
   },
