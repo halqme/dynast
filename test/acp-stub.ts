@@ -6,6 +6,36 @@ import {
   PROTOCOL_VERSION,
 } from "@agentclientprotocol/sdk";
 
+type StdioServer = { name: string; command: string; args: string[] };
+
+/** Calls submit_answer with each input in turn, as an MCP client does, and returns the replies. */
+async function submit(inputs: unknown[]) {
+  const server = (servers as StdioServer[]).find((s) => s.name === "dynast")!;
+  const child = Bun.spawn([server.command, ...server.args], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const send = (message: object) =>
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  send({
+    id: 0,
+    method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {} },
+  });
+  send({ method: "notifications/initialized" });
+  send({ id: 1, method: "tools/list" });
+  inputs.forEach((input, i) =>
+    send({
+      id: i + 2,
+      method: "tools/call",
+      params: { name: "submit_answer", arguments: input },
+    }),
+  );
+  await child.stdin.end();
+  return new Response(child.stdout).text();
+}
+
 const [script] = process.argv.slice(2);
 const told: string[] = [];
 let servers: unknown;
@@ -47,6 +77,27 @@ agent({ name: "stub" })
         process.exit(code);
       }
       await say(out);
+      return { stopReason: "end_turn" };
+    }
+    if (text.startsWith("submit ")) {
+      const { inputs, title }: { inputs: unknown[]; title?: string } =
+        JSON.parse(text.split("\n")[0]!.slice("submit ".length));
+      if (title) {
+        const { outcome } = await client.request(
+          methods.client.session.requestPermission,
+          {
+            sessionId: "s",
+            toolCall: { toolCallId: "t", title },
+            options: [
+              { optionId: "no", name: "Deny", kind: "reject_once" },
+              { optionId: "ok", name: "Allow", kind: "allow_once" },
+            ],
+          },
+        );
+        if (outcome.outcome !== "selected" || outcome.optionId !== "ok")
+          return { stopReason: "end_turn" };
+      }
+      await say(await submit(inputs));
       return { stopReason: "end_turn" };
     }
     if (word === "refuse") return { stopReason: "refusal" };

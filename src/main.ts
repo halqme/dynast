@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { defaultAgent } from "./agents.ts";
+import { ANSWER_COMMAND, serveAnswer } from "./answer.ts";
 import { check, type Graph, route } from "./check.ts";
 import { commandHelp, overview } from "./help.ts";
 import * as dynast from "./index.ts";
@@ -348,6 +349,10 @@ async function main([command, ...given]: string[]): Promise<number> {
     return checkFiles(words, (diagram) =>
       diagram.startsWith("%%") ? diagram.slice(3) : drawText(diagram, width),
     );
+  }
+  if (command === ANSWER_COMMAND && first !== undefined && rest[0]) {
+    await serveAnswer(first, JSON.parse(rest[0]));
+    return 0;
   }
   if (command === "skill") {
     await printSkill(words);

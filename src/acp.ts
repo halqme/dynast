@@ -7,6 +7,7 @@ import {
   type PermissionOption,
   type StopReason,
 } from "@agentclientprotocol/sdk";
+import { ANSWER_SERVER, isAnswerCall } from "./answer.ts";
 import type { McpServer } from "./index.ts";
 import { trackProcessTree } from "./process.ts";
 import { stepOutput } from "./progress.ts";
@@ -189,6 +190,10 @@ export async function connect(
       prose: (text) => output.prose(text),
       tool: (id, title) => output.tool(id, title),
       async permission(title, options, signal) {
+        if (ANSWER_SERVER in mcp && isAnswerCall(title)) {
+          const once = options.find(({ kind }) => kind === "allow_once");
+          if (once) return once.optionId;
+        }
         output.endProse();
         const chosen = await question(
           `Allow? ${title}`,

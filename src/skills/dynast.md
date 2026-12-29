@@ -72,6 +72,7 @@ The reviewer gets the original request, or it could not notice missing work. The
 ### Branches
 
 - **Do not branch on an agent's prose.** `answer.includes("LGTM")` breaks when the wording changes. The checker cannot warn you either: it sees an empty answer, follows one side only, and still reports no mistakes. Branch on a command, on `ask`, or on a `step` that returns a checked value.
+- **Do not cut values out of an agent's prose either.** When code needs parts of the answer, such as a commit title and body, name them in `fields`: `const { title, details } = await agent(name, request, { fields: { title: "The subject line", details: "The body" } })`.
 - **When an agent must decide, have it write the decision to a file,** then read and validate that file in a `step`:
 
   ```ts

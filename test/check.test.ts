@@ -207,6 +207,16 @@ test("files can be named", async () => {
   expect(arrows).toEqual(["b -[ok: true / false]-> End", "other -[]-> b"]);
 });
 
+test("an answer in fields is an object with empty texts, so code that uses it is followed", async () => {
+  const { arrows, code } = await check(`
+export default async () => {
+  const { title } = await agent("Write", "", { fields: { title: "One line" } });
+  if (title.trim() === "") await sh("empty");
+};`);
+  expect(code).toBe(0);
+  expect(arrows).toContain("Write -[]-> empty");
+});
+
 test("a missing file exits 1", async () => {
   const { err, code } = await check("", ["none.ts"]);
   expect(code).toBe(1);

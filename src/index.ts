@@ -2,9 +2,15 @@
 import { connect } from "./acp.ts";
 import { defaultAgent } from "./agents.ts";
 import { withSkills } from "./agent-skills.ts";
+import { ANSWER_SERVER, askForFields } from "./answer.ts";
 import { streamAndCollect } from "./process.ts";
-import { keepAnswer, keepFailureTail, showStep } from "./progress.ts";
-import { runStep } from "./step.ts";
+import {
+  keepAnswer,
+  keepFailureTail,
+  showStep,
+  stepOutput,
+} from "./progress.ts";
+import { GraphMistake, runStep } from "./step.ts";
 import { question, showStepFailure } from "./terminal.ts";
 
 /**
@@ -56,18 +62,60 @@ export function step<T>(
 /**
  * Asks an agent and returns its answer. Throws on failure.
  * The third argument is a Launch, or options that may hold one.
+ *
+ * With `fields`, the agent fills in each one through a tool call, and the result is an object with
+ * their texts. The key names a field, and the value tells the agent what to write there.
  */
+export function agent<const F extends string>(
+  name: string,
+  ask: string,
+  options: AgentOptions & { fields: Record<F, string> },
+): Promise<Record<F, string>>;
+export function agent(
+  name: string,
+  ask: string,
+  options?: Launch | AgentOptions,
+): Promise<string>;
 export async function agent(
   name: string,
   ask: string,
-  options: Launch | AgentOptions = {},
-): Promise<string> {
+  options: Launch | (AgentOptions & { fields?: Record<string, string> }) = {},
+): Promise<string | Record<string, string>> {
   const {
     launch,
     mcp = {},
     skills = [],
-  } = typeof options === "function" ? { launch: options } : options;
+    fields,
+  }: AgentOptions & { fields?: Record<string, string> } = typeof options ===
+  "function"
+    ? { launch: options }
+    : options;
   const request = withSkills(ask, skills);
+  if (fields) {
+    if (ANSWER_SERVER in mcp)
+      throw new GraphMistake(
+        `"${ANSWER_SERVER}" is the MCP server that takes the fields. Give yours another name`,
+      );
+    const example = Object.fromEntries(
+      Object.keys(fields).map((field) => [field, ""]),
+    );
+    return step(name, async () => {
+      const answer = await askForFields(fields, request, (request, server) =>
+        (launch ?? acp(defaultAgent()))(request, {
+          mcp: { ...mcp, [ANSWER_SERVER]: server },
+        }),
+      );
+      const text = Object.entries(answer)
+        .map(([field, value]) => `${field}: ${value}`)
+        .join("\n\n");
+      // The answer came through a tool call, so the output does not show it yet.
+      const output = stepOutput();
+      output.prose(text);
+      output.endProse();
+      keepAnswer(text);
+      return answer;
+    }, [example]);
+  }
   return step(name, async () => {
     const answer = await (launch ?? acp(defaultAgent()))(request, { mcp });
     keepAnswer(answer);

@@ -1,5 +1,4 @@
 import { acp, agent, ask, sh, step } from "dynast";
-import { unfence } from "./graphs/commit-message.ts";
 
 const opus = acp("env ANTHROPIC_MODEL=opus claude-agent-acp");
 const sonnet = acp("env ANTHROPIC_MODEL=sonnet claude-agent-acp");
@@ -118,18 +117,24 @@ async function pass() {
 }
 
 async function commit() {
-  const answer = await agent(
+  const { title, details } = await agent(
     "Write the commit message",
-    "Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit. Answer with only the message.",
-    haiku,
+    "Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit.",
+    {
+      launch: haiku,
+      fields: {
+        title: "The subject line, in the style of git log",
+        details:
+          "The body: what changed and why, without repeating the title. Leave it empty when the title says enough",
+      },
+    },
   );
-  const message = unfence(answer);
   if (
     (await ask("Commit everything with this message?", ["Yes", "No"])) === "No"
   )
     return;
   await step("Commit", async () => {
     await Bun.$`git add -A`;
-    await Bun.$`git -c commit.gpgSign=false commit --no-gpg-sign -m ${message}`;
+    await Bun.$`git -c commit.gpgSign=false commit --no-gpg-sign -m ${title} -m ${details}`;
   });
 }

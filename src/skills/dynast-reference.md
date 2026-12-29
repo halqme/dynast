@@ -22,19 +22,19 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 | Call                             | Returns                                             | Throws                              | Results in `dynast check`                       |
 | -------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------- |
 | `step(name, run, cases?)`        | What `run` returns                                  | What `run` throws                   | Each of `cases`, or `undefined` without them    |
-| `agent(name, request, options?)` | The answer, as a string                             | When the agent fails or stops early | `""`                                            |
+| `agent(name, request, options?)` | The answer, as a string                             | When the agent fails or stops early | `""`, or an empty string in each of `fields`    |
 | `sh(command)`                    | `{ ok, out }`                                       | Never for a failing command         | `ok: true` and `ok: false`, with an empty `out` |
 | `ask(question, answers, field?)` | The chosen answer, or the text written in the field | When stdin is closed                | Each answer, and `field`                        |
 
 **`step`** is one box in the chart, and steps with the same name share it. The checker clones the examples with `structuredClone`, so they must be plain data. Steps inside a `step` run normally but do not appear in the chart.
 
-**`agent`** starts a new session each time. There is no way to continue an earlier one. There is no option for structured output: have the agent write a file, and validate it in a `step`.
+**`agent`** starts a new session each time. There is no way to continue an earlier one. With `fields`, such as `{ fields: { title: "The subject line", details: "The body" } }`, the result is an object that holds a text for each field, instead of the answer as a string.
 
 **`sh`** runs `sh -c`, with stdout and stderr together in `out`, without the newlines at the end. The command gets no input, so one that waits for an answer does not work. The command text is the name of the box. A command built from changing values gives a new box each time, so run that one with `Bun.$` inside a named `step`.
 
 **`ask`** offers fixed answers. In a terminal a person picks one with the arrow keys, and the first is selected at the start. Otherwise Dynast reads a line that holds an answer or its number. With `field`, such as `ask("Is this right?", ["Approve", "Stop"], "Write what to change")`, a last row takes one line of free text, and `field` tells the person what to write there. The result is then any string that is not empty, so compare it with each fixed answer first and treat the rest as their text. Text that equals an answer counts as that answer. Give no answers, `ask("What should change?", [], "Write it here")`, to only take text. Questions from parallel steps come one at a time.
 
-The third argument of `agent` is a launcher, or an object with any of `launch`, `mcp`, and `skills`:
+The third argument of `agent` is a launcher, or an object with any of `launch`, `mcp`, `skills`, and `fields`:
 
 ```ts
 await agent("Make the design", request, {
@@ -72,6 +72,17 @@ A launcher is a function that takes the request, and the step's MCP servers as `
 - Read secrets from `process.env`, as above, so that they stay out of the file and out of the chart.
 - Checked with `agy acp` 1.6.4, `claude-agent-acp` 0.120.1, and `opencode acp` 2.4.5: each called a tool of an HTTP server with a header, and of a stdio server.
 - An agent that has a server or a skill may still not use it. Check what it made in the next `step`, such as a file that must exist.
+
+### Fields
+
+**`fields`** maps the name of each field to what the agent should write there. Dynast gives the agent an MCP server named `dynast` with one tool, `submit_answer`, and the call's input becomes the result. Quotes, code blocks, and backticks arrive as written.
+
+- Every field is a string without spaces at its ends, and can be empty. The server turns down a call that misses one, and the agent can call again. The last call counts.
+- An agent that ends without the call stops the step with an error. A launcher you write must therefore pass on the MCP servers.
+- Dynast allows that call without asking a person, when it knows how the agent titles it.
+- In `dynast check`, every field is an empty string. To branch on a field, validate it in a `step` with `cases`.
+- The name `dynast` is taken in `mcp` of such a step.
+- Checked with `claude-agent-acp`, `agy acp`, and `opencode acp`.
 
 ### Parallel steps
 

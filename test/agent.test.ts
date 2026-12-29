@@ -166,3 +166,60 @@ test("run stops on a skill that is not there, before the agent starts", async ()
   expect(code).toBe(1);
   expect(err).toContain("There is no skill at ./missing");
 });
+
+function graphWithFields(submission: { inputs: unknown[]; title?: string }) {
+  return Bun.write(
+    join(dir, "dynast.config.ts"),
+    `import { agent } from "dynast";
+export default async () => JSON.stringify(await agent("a", ${JSON.stringify(`submit ${JSON.stringify(submission)}`)}, {
+  fields: { title: "The subject line", details: "The body" },
+}));`,
+  );
+}
+
+const message = {
+  title: "fix: keep `code` as it is",
+  details: "```ts\nrun();\n```\n\nWhy it matters.",
+};
+
+test("an answer in fields arrives as the agent gave it, and a person can read it", async () => {
+  await graphWithFields({ inputs: [message] });
+  const { out, err, code } = await dynast(["run", "x"]);
+  expect(code).toBe(0);
+  expect(JSON.parse(out)).toEqual(message);
+  expect(err).toContain("title: fix: keep");
+  expect(err).toContain('"description":"The subject line"');
+});
+
+test("an answer without every field is turned down, and the agent can give it again", async () => {
+  await graphWithFields({ inputs: [{ title: "only" }, message] });
+  const { out, err } = await dynast(["run", "x"]);
+  expect(JSON.parse(out)).toEqual(message);
+  expect(err).toContain("Give text for: details");
+});
+
+test("an agent that never fills in the fields stops the step", async () => {
+  await graphWithFields({ inputs: [] });
+  const { err, code } = await dynast(["run", "x"]);
+  expect(code).toBe(1);
+  expect(err).toContain(
+    "without giving its answer in the fields title, details",
+  );
+});
+
+test.each([["MCP Tool submit_answer"], ["dynast: submit_answer"]])(
+  "giving the answer, titled %p, needs no permission from a person",
+  async (title) => {
+    await graphWithFields({ inputs: [message], title });
+    const { out, err } = await dynast(["run", "x"]);
+    expect(JSON.parse(out)).toEqual(message);
+    expect(err).not.toContain("Allow?");
+  },
+);
+
+test("another tool call still needs permission while an answer is awaited", async () => {
+  await graphWithFields({ inputs: [message], title: "rm submit_answer" });
+  const { err, code } = await dynast(["run", "x"]);
+  expect(code).toBe(1);
+  expect(err).toContain("Allow? rm submit_answer");
+});

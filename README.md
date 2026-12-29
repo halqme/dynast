@@ -186,6 +186,17 @@ await agent("Make the design", request, {
 
 Read keys and other secrets from `process.env`, as above, so that they stay out of the file. Dynast reads each skill's `SKILL.md` into the request, with the path of its folder, so the agent need not have the skill installed. A skill name is looked up in `.agents/skills`, `.claude/skills`, and `.gemini/skills`, of the project and then of your home folder. A path, such as `./skills/design`, works too, and is how to reach a plugin's skill. `dynast view` reports a skill that is not there. An agent that has a server or a skill may still not use it, so check what it made in the next `step`.
 
+When the graph needs the answer in parts, name them in `fields`. The agent fills them in through a tool call, so nothing has to be cut out of its prose, and the result is an object:
+
+```ts
+const { title, details } = await agent("Write the commit message", request, {
+  fields: {
+    title: "The subject line",
+    details: "The body: what changed and why",
+  },
+});
+```
+
 `agent`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
 
 ## Let an agent write the graph
