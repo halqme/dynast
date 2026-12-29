@@ -112,6 +112,7 @@ export default async () =>
 test.each([
   ["refuse", stub, "refusal"],
   ["crash", stub, "why it broke"],
+  ["fail", stub, "the model is overloaded"],
   ["work", "no-such-agent", "no-such-agent"],
 ])(
   "%s: an unfinished turn exits 1 with the reason",
@@ -119,5 +120,34 @@ test.each([
     const { out, err, code } = await dynast(["once", request], [], launch);
     expect({ out, code }).toEqual({ out: "", code: 1 });
     expect(err).toContain(reason);
+  },
+);
+
+test.each(["permit", "carryon"])(
+  "%s: a permission request that nobody can answer fails the step with that reason",
+  async (request) => {
+    const child = Bun.spawn([...program, "once", request], {
+      env: { ...process.env, DYNAST_AGENT: stub, XDG_STATE_HOME: state },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    const reason = "Cannot read an answer because stdin is closed: Allow? tool";
+    expect({ out, code }).toEqual({ out: "", code: 1 });
+    expect(err).toContain(reason);
+    const [log = ""] = new Bun.Glob("**/events.jsonl").scanSync(state);
+    const events = (await Bun.file(join(state, log)).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(events.find((each) => each.event === "step end")).toMatchObject({
+      ok: false,
+      error: reason,
+    });
   },
 );

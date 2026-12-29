@@ -5,6 +5,7 @@ import {
   type McpServer as AcpMcpServer,
   PROTOCOL_VERSION,
   type PermissionOption,
+  RequestError,
   type StopReason,
 } from "@agentclientprotocol/sdk";
 import { ANSWER_SERVER, isAnswerCall } from "./answer.ts";
@@ -70,13 +71,24 @@ export async function openSession(
   const explain = async (error: unknown) => {
     killAgent();
     await stderrClosed;
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = reasonOf(error);
     return new Error(
       [reason.includes(name) ? reason : `${name}: ${reason}`, stderrTail.trim()]
         .filter(Boolean)
         .join("\n"),
       { cause: error },
     );
+  };
+
+  // Some agents take an error in answer to their request for a tool that failed, and go on.
+  // Dynast failing while it answers must fail the turn instead.
+  const ownFailure = Promise.withResolvers<never>();
+  ownFailure.promise.catch(() => {});
+  let hasFailed = false;
+  const fail = (error: unknown) => {
+    hasFailed = true;
+    ownFailure.reject(error);
+    close();
   };
 
   let answer = "";
@@ -109,7 +121,13 @@ export async function openSession(
           toolCall.title ??
           titles.get(toolCall.toolCallId) ??
           toolCall.toolCallId;
-        const optionId = await events.permission(title, options, signal);
+        let optionId: string | undefined;
+        try {
+          optionId = await events.permission(title, options, signal);
+        } catch (error) {
+          fail(error);
+          throw error;
+        }
         return {
           outcome:
             optionId === undefined
@@ -160,12 +178,16 @@ export async function openSession(
     async prompt(text) {
       answer = "";
       try {
-        const { stopReason } = await agent.request(
-          methods.agent.session.prompt,
-          { sessionId, prompt: [{ type: "text", text }] },
-        );
+        const { stopReason } = await Promise.race([
+          ownFailure.promise,
+          agent.request(methods.agent.session.prompt, {
+            sessionId,
+            prompt: [{ type: "text", text }],
+          }),
+        ]);
         return { stopReason, answer: answer.trim() };
       } catch (error) {
+        if (hasFailed) return await ownFailure.promise;
         close();
         throw await explain(error);
       }
@@ -177,6 +199,27 @@ export async function openSession(
     },
     close,
   };
+}
+
+/** The message of an error, with the reason that an agent may put in the data of its error. */
+function reasonOf(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  if (!(error instanceof RequestError) || error.data == null)
+    return error.message;
+  const { data } = error;
+  const details =
+    typeof data === "string"
+      ? data
+      : typeof data === "object" &&
+          "details" in data &&
+          typeof data.details === "string"
+        ? data.details
+        : Object.keys(data).length > 0
+          ? JSON.stringify(data)
+          : "";
+  return details && !error.message.includes(details)
+    ? `${error.message}: ${details}`
+    : error.message;
 }
 
 export async function connect(

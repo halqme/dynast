@@ -120,7 +120,7 @@ const next = await decide("Where next?", findings, ["Fix", "Finish"], {
 
 A launcher is a function that takes the request, and the step's MCP servers and folder as `{ mcp, cwd }`, and returns a promise of the answer. `cwd` is always an absolute path. A step with one ignores every setting outside the graph, so give one only when the step must use that agent.
 
-- `acp(command)` starts an agent that speaks the Agent Client Protocol. The answer is the text after its last tool call. When the agent asks for permission, the person gets the question, so a run without a person needs an agent that is already allowed to do its work.
+- `acp(command)` starts an agent that speaks the Agent Client Protocol. The answer is the text after its last tool call. When the agent asks for permission, the person gets the question, so a run without a person needs an agent that is already allowed to do its work. When the question cannot be answered, such as when stdin is closed, the agent is stopped and the step fails with that reason, even if the agent would carry on without the tool.
 - `acp` splits `command` on spaces and knows no quotes. Set variables with `env`: `acp("env ANTHROPIC_MODEL=haiku claude-agent-acp")`. For anything else, write a function.
 - A launcher you write may ignore the MCP servers. Then the agent does not get them.
 

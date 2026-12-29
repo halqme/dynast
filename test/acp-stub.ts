@@ -4,6 +4,7 @@ import {
   ndJsonStream,
   type PermissionOption,
   PROTOCOL_VERSION,
+  RequestError,
 } from "@agentclientprotocol/sdk";
 
 type StdioServer = { name: string; command: string; args: string[] };
@@ -103,6 +104,10 @@ agent({ name: "stub" })
       return { stopReason: "end_turn" };
     }
     if (word === "refuse") return { stopReason: "refusal" };
+    if (word === "fail")
+      throw new RequestError(-32603, "Internal error", {
+        details: "the model is overloaded",
+      });
     if (word === "crash") {
       console.error("why it broke");
       process.exit(7);
@@ -145,13 +150,13 @@ agent({ name: "stub" })
         title: `tool${name}`,
       },
     });
-    if (word === "permit" || word === "elsewhere" || word === "alwaysonly") {
+    if (["permit", "elsewhere", "alwaysonly", "carryon"].includes(word!)) {
       const once: PermissionOption = {
         optionId: "ok",
         name: "Allow",
         kind: "allow_once",
       };
-      const { outcome } = await client.request(
+      const asked = client.request(
         methods.client.session.requestPermission,
         {
           sessionId: "s",
@@ -166,6 +171,13 @@ agent({ name: "stub" })
           ? { cancellationSignal: AbortSignal.timeout(300) }
           : {},
       );
+      // Claude Code takes a failed request for a tool that failed, and goes on.
+      const { outcome } =
+        word === "carryon"
+          ? await asked.catch(() => ({
+              outcome: { outcome: "selected", optionId: "gave up" } as const,
+            }))
+          : await asked;
       await say(
         outcome.outcome === "selected" ? outcome.optionId : outcome.outcome,
       );
