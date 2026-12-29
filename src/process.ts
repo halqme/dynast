@@ -1,4 +1,4 @@
-import { paint } from "./style.ts";
+import { stepOutput } from "./progress.ts";
 import { showProgress } from "./terminal.ts";
 
 const running = new Set<number>();
@@ -7,6 +7,7 @@ export async function streamAndCollect(
   command: string[],
   look: "plain" | "dim" = "plain",
 ) {
+  const output = stepOutput();
   const child = Bun.spawn(command, {
     stdin: "ignore",
     stdout: "pipe",
@@ -21,7 +22,7 @@ export async function streamAndCollect(
       const add = (text: string) => {
         own += text;
         all += text;
-        if (text) showProgress(look === "dim" ? paint("dim", text) : text);
+        if (text) output.command(text, look);
       };
       for await (const chunk of stream)
         add(decoder.decode(chunk, { stream: true }));
@@ -33,7 +34,7 @@ export async function streamAndCollect(
       collect(child.stderr),
       child.exited,
     ]);
-    if (all && !all.endsWith("\n")) showProgress("\n");
+    if (all && !all.endsWith("\n")) output.command("\n", "plain");
     return { ok: code === 0, code, stdout: stdout.replace(/\n+$/, ""), all };
   } finally {
     running.delete(child.pid);

@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -33,7 +34,11 @@ function start(
 ) {
   return Bun.spawn([...program, ...args], {
     cwd: options.cwd ?? dir,
-    env: { ...process.env, DYNAST_AGENT: options.agent ?? join(dir, "agent") },
+    env: {
+      ...process.env,
+      DYNAST_AGENT: options.agent ?? join(dir, "agent"),
+      XDG_STATE_HOME: join(dir, "state"),
+    },
     stdin: new Blob([options.stdin ?? ""]),
     stdout: "pipe",
     stderr: "pipe",
@@ -218,12 +223,17 @@ async function inTerminal(
   args: string[],
   keys?: string | [prompt: string, keys: string][],
   prompt = "Enter to choose",
+  agent = join(dir, "agent"),
 ) {
   let screen = "";
   const decoder = new TextDecoder();
   const child = Bun.spawn([...program, ...args], {
     cwd: dir,
-    env: { ...process.env, DYNAST_AGENT: join(dir, "agent") },
+    env: {
+      ...process.env,
+      DYNAST_AGENT: agent,
+      XDG_STATE_HOME: join(dir, "state"),
+    },
     terminal: {
       cols: 80,
       rows: 24,
@@ -241,8 +251,49 @@ async function inTerminal(
     child.terminal?.write(pressed);
   }
   const code = await child.exited;
-  return { screen: Bun.stripANSI(screen), statuses: statusesIn(screen), code };
+  return {
+    screen: Bun.stripANSI(screen),
+    left: leftOnScreen(screen),
+    statuses: statusesIn(screen),
+    code,
+  };
 }
+
+function leftOnScreen(output: string): string {
+  const lines: string[] = [""];
+  let row = 0;
+  let column = 0;
+  const visible = output.replaceAll("\x1b", "␛").replaceAll("\x07", "␇");
+  const parts = /␛\][^␇␛]*(?:␇|␛\\)|␛\[([?\d;]*)([A-Za-z])|␇|\r|\n|[^␛␇\r\n]+/g;
+  for (const [part, count, action] of visible.matchAll(parts)) {
+    const line = lines[row] ?? "";
+    if (part === "\r") column = 0;
+    else if (part === "\n") lines[++row] ??= "";
+    else if (action === "A") row = Math.max(row - Number(count || 1), 0);
+    else if (action === "B") row += Number(count || 1);
+    else if (action === "K") lines[row] = "";
+    else if (action === "J") {
+      lines.length = row + 1;
+      lines[row] = line.slice(0, column);
+    } else if (action === undefined && !/^[␛␇]/.test(part)) {
+      const end = column + part.length;
+      lines[row] =
+        line.slice(0, column).padEnd(column) + part + line.slice(end);
+      column = end;
+    }
+  }
+  return lines.join("\n").trimEnd();
+}
+
+function readLog(): string {
+  const [name = ""] = readdirSync(join(dir, "state/dynast/logs"));
+  return readFileSync(join(dir, "state/dynast/logs", name), "utf8");
+}
+
+const withoutTimes = (text: string) =>
+  text
+    .replace(/\d+\.\ds/g, "TIME")
+    .replace(/^Log: .*\n(?:.*\.log\n)?/, "LOG\n");
 
 /** Reads the OSC 7501 reports, as "state", "state/kind", or either followed by ": message". */
 function statusesIn(output: string): string[] {
@@ -516,4 +567,100 @@ test("an unknown command prints the overview and exits 1", async () => {
   const { out, err, code } = await dynast(["frobnicate"]);
   expect({ out, code }).toEqual({ out: "", code: 1 });
   expect(err).toContain("Usage:");
+});
+
+const failing = `import { sh, step } from "dynast";
+export default async () => {
+  await step("quick", () => {});
+  await sh("seq 1 14; sleep 0.3; exit 1");
+};`;
+const lastLines = Array.from({ length: 12 }, (_, i) => `  ${i + 3}\n`).join("");
+
+test("in a terminal, a step shows its last lines, and then leaves one line or its failure", async () => {
+  await put("dynast.config.ts", failing);
+  const { screen, left } = await inTerminal(["run", "x"]);
+  expect(screen).toMatch(/▶ seq 1 14.*\r\n {2}10\r\n {2}11\r\n/);
+  expect(withoutTimes(`${left}\n`)).toBe(
+    `LOG\n✓ quick TIME\n✗ seq 1 14; sleep 0.3; exit 1 TIME\n  … 2 lines above\n${lastLines}`,
+  );
+  expect(readLog()).toContain(`▶ seq 1 14; sleep 0.3; exit 1\n1\n2\n3\n`);
+});
+
+test("in a terminal, --verbose keeps all output and writes no log", async () => {
+  await put("dynast.config.ts", failing);
+  const { left } = await inTerminal(["run", "--verbose", "x"]);
+  expect(left).toContain("▶ quick\n✓ quick");
+  expect(left).toContain("exit 1\n1\n2\n3\n");
+  expect(existsSync(join(dir, "state"))).toBe(false);
+});
+
+test("without a terminal, all output stays, and --quiet shortens it", async () => {
+  await put("dynast.config.ts", failing);
+  const all = await dynast(["run", "x"]);
+  expect(all.err).toContain("exit 1\n1\n2\n3\n");
+  expect(existsSync(join(dir, "state"))).toBe(false);
+  const quiet = await dynast(["run", "--quiet", "x"]);
+  expect(withoutTimes(quiet.err)).toBe(
+    `LOG\n▶ quick\n✓ quick TIME\n▶ seq 1 14; sleep 0.3; exit 1\n✗ seq 1 14; sleep 0.3; exit 1 TIME\n  … 2 lines above\n${lastLines}`,
+  );
+  expect(readLog()).toContain("exit 1\n1\n2\n3\n");
+});
+
+test("in a terminal, only the answer of an agent stays, and a question leaves no live lines", async () => {
+  const stub = `acp:${process.execPath} ${join(import.meta.dir, "acp-stub.ts")}`;
+  const { left, code } = await inTerminal(
+    ["agent", "permit"],
+    "\r",
+    undefined,
+    stub,
+  );
+  expect(code).toBe(0);
+  expect(withoutTimes(left)).toBe(
+    "LOG\n\n? Allow? tool\n❯ Allow\n✓ Ask the agent TIME · 1 tool call\n\nok",
+  );
+  expect(readLog()).toMatch(
+    /About to use it\.\n {2}・tool\n\n\? Allow\? tool\n❯ Allow\n\n▶ Ask the agent\nok\n/,
+  );
+});
+
+test("in a terminal, output that a graph prints itself is not erased", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { step } from "dynast";
+export default () => step("a", async () => { await Bun.sleep(250); await Bun.$\`echo printed by the graph\`; await Bun.sleep(250); });`,
+  );
+  const { left } = await inTerminal(["run", "x"]);
+  expect(withoutTimes(left)).toMatch(/^LOG\nprinted by the graph.*\n✓ a TIME$/);
+});
+
+test("in a terminal, a failed run says which other step was still running", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { sh, step } from "dynast";
+export default () => Promise.all([sh("sleep 60"), step("b", async () => { await Bun.sleep(300); throw new Error("gave up"); })]);`,
+  );
+  const { left, code } = await inTerminal(["run", "x"]);
+  expect(code).toBe(1);
+  expect(withoutTimes(left)).toBe("LOG\n✗ b TIME\n▶ sleep 60 TIME\ngave up");
+  expect(readLog()).toEndWith("gave up\n");
+});
+
+test("a log that cannot be written does not stop the run", async () => {
+  await put("state", "a file, not a folder");
+  await put("dynast.config.ts", failing);
+  const { err, code } = await dynast(["run", "--quiet", "x"]);
+  expect(code).toBe(0);
+  expect(err).toContain("Cannot write a log");
+});
+
+test("an unknown option starts nothing, and a graph still gets its own", async () => {
+  await put("dynast.config.ts", graphs);
+  const { err, code } = await dynast(["run", "--quite", "x"]);
+  expect({ err, code }).toEqual({
+    err: "There is no option --quite\n",
+    code: 1,
+  });
+  expect((await dynast(["run", "review", "12", "--quiet"])).out).toBe(
+    "review:12:--quiet\n",
+  );
 });

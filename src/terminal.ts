@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { logText } from "./log.ts";
 import { type BlockedOn, statusReport } from "./status.ts";
 import { formatDuration, isStyled, oneLine, paint } from "./style.ts";
 
@@ -8,22 +9,60 @@ let asking: Promise<unknown> = Promise.resolve();
 let heldProgress: string[] | undefined;
 let latestStep: string | undefined;
 let hasReportedStatus = false;
+let liveLines: readonly string[] = [];
+let liveIsDrawn = false;
 
 export function showProgress(text: string): void {
   if (heldProgress) heldProgress.push(text);
-  else process.stderr.write(text);
+  else writeAboveLive(text);
 }
 
-export function showStepStart(name: string): void {
+export function canMoveCursor(): boolean {
+  return Boolean(process.stderr.isTTY) && process.env.TERM !== "dumb";
+}
+
+export function showLive(lines: readonly string[]): void {
+  if (lines.join("\n") === liveLines.join("\n")) return;
+  liveLines = lines;
+  if (!heldProgress) writeAboveLive("");
+}
+
+function writeAboveLive(text: string): void {
+  const lines = liveLines.slice(
+    0,
+    Math.max((process.stderr.rows || 24) - 1, 1),
+  );
+  if (!liveIsDrawn && lines.length === 0) {
+    if (text) process.stderr.write(text);
+    return;
+  }
+  const live =
+    lines.length > 0
+      ? `\x1b[?25l${lines.join("\n")}\n\x1b[${lines.length}A`
+      : "\x1b[?25h";
+  process.stderr.write(`\x1b[?2026h\r\x1b[J${text}${live}\x1b[?2026l`);
+  process.off("exit", eraseLive);
+  liveIsDrawn = lines.length > 0;
+  if (liveIsDrawn) process.once("exit", eraseLive);
+}
+
+function eraseLive(): void {
+  if (liveIsDrawn) process.stderr.write("\r\x1b[J\x1b[?25h");
+  liveIsDrawn = false;
+}
+
+export function reportWorking(name: string): void {
   latestStep = name;
   hasReportedStatus = true;
   // Every step reports again, because an agent in the same terminal may have replaced the status.
-  showProgress(statusReport("working", name));
+  const title = isStyled() ? setTitle(oneLine(name, 2)) : "";
+  showProgress(statusReport("working", name) + title);
+}
+
+export function showStepStart(name: string): void {
+  reportWorking(name);
   if (!isStyled()) return showProgress(`▶ ${name}\n`);
-  const title = oneLine(name, 2);
-  showProgress(
-    `\n${setTitle(title)}${paint(["bold", "cyan"], `▶ ${title}`)}\n`,
-  );
+  showProgress(`\n${paint(["bold", "cyan"], `▶ ${oneLine(name, 2)}`)}\n`);
 }
 
 export function showStepEnd(name: string, ms: number, ok: boolean): void {
@@ -94,6 +133,7 @@ async function read<T extends string>(
   const cancel = () => cancelled.resolve(undefined);
   signal?.addEventListener("abort", cancel);
   heldProgress = [];
+  eraseLive();
   hasReportedStatus = true;
   process.stderr.write(statusReport("blocked", text, kind));
   const heading = isStyled()
@@ -104,12 +144,13 @@ async function read<T extends string>(
       ? await pick(heading, choices, cancelled.promise, field)
       : await readAnswerLine(heading, text, choices, cancelled.promise, field);
     if (answer === undefined) process.stderr.write("(answered elsewhere)\n");
+    logText(`? ${text}\n❯ ${answer ?? "(answered elsewhere)"}`);
     return answer;
   } finally {
     signal?.removeEventListener("abort", cancel);
     const rest = heldProgress.join("");
     heldProgress = undefined;
-    process.stderr.write(statusReport("working", latestStep) + rest);
+    writeAboveLive(statusReport("working", latestStep) + rest);
   }
 }
 

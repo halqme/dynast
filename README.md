@@ -124,7 +124,9 @@ A long request is easier to write in the terminal. Run `dynast run` without one,
 
 </details>
 
-While a graph runs, each step shows its progress and how long it took. When the graph asks you something, pick an answer with the arrow keys or its number, and press Enter. Some questions end with a row where you can write your own answer.
+In a terminal, a running step shows its last few lines. When it ends, one line stays with how long it took, followed by the answer of an agent or the last lines of a command that failed. The rest goes to a log file, whose path is printed at the first step. `dynast run --verbose "request"` keeps everything on screen instead. In a pipe or CI, all output is printed, and `--quiet` shortens it. Options come before the request.
+
+When the graph asks you something, pick an answer with the arrow keys or its number, and press Enter. Some questions end with a row where you can write your own answer.
 
 Dynast runs in any terminal. In one that supports the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501), such as [Rex](https://www.superlogical.com/rex), it also reports whether it is working, waiting for you, done, or failed, so you can see from outside the tab when a graph needs an answer. Nothing is reported when stderr is not a terminal.
 

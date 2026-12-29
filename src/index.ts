@@ -1,8 +1,9 @@
 /// <reference types="bun" preserve="true" />
 import { connect } from "./acp.ts";
 import { streamAndCollect } from "./process.ts";
+import { keepAnswer, keepFailureTail, showStep } from "./progress.ts";
 import { runStep } from "./step.ts";
-import { question, showStepEnd, showStepStart } from "./terminal.ts";
+import { question, showStepFailure } from "./terminal.ts";
 
 /** Starts an agent. Takes a request and returns the answer. Throws on failure. */
 export type Launch = (ask: string) => Promise<string>;
@@ -20,14 +21,7 @@ export function step<T>(
   run: () => T | Promise<T>,
   cases?: NoInfer<T>[],
 ): Promise<T> {
-  const announced = async () => {
-    const start = performance.now();
-    showStepStart(name);
-    const result = await run();
-    showStepEnd(name, performance.now() - start, !isNotOk(result));
-    return result;
-  };
-  return runStep(name, announced, cases);
+  return runStep(name, () => showStep(name, run), cases);
 }
 
 /** Asks an agent and returns its answer. Throws on failure. */
@@ -36,7 +30,11 @@ export function agent(
   ask: string,
   launch?: Launch,
 ): Promise<string> {
-  return step(name, () => (launch ?? defaultLaunch())(ask), [""]);
+  return step(name, async () => {
+    const answer = await (launch ?? defaultLaunch())(ask);
+    keepAnswer(answer);
+    return answer;
+  }, [""]);
 }
 
 /**
@@ -49,6 +47,7 @@ export function sh(command: string): Promise<{ ok: boolean; out: string }> {
       ["sh", "-c", `exec 2>&1\n${command}`],
       "dim",
     );
+    if (!ok) keepFailureTail(stdout);
     return { ok, out: stdout };
   }, [
     { ok: true, out: "" },
@@ -80,7 +79,14 @@ export function ask(
 ): Promise<string> {
   return runStep(
     text,
-    () => question(text, choices, "question", undefined, field),
+    async () => {
+      try {
+        return await question(text, choices, "question", undefined, field);
+      } catch (error) {
+        showStepFailure(text);
+        throw error;
+      }
+    },
     field === undefined ? choices : [...choices, field],
     "person",
   );
@@ -120,14 +126,5 @@ function defaultLaunch(): Launch {
   if (Bun.which("claude-agent-acp")) return acp("claude-agent-acp");
   throw new Error(
     "claude-agent-acp is missing. Install it with `npm install -g @agentclientprotocol/claude-agent-acp`, or name another agent in DYNAST_AGENT",
-  );
-}
-
-function isNotOk(result: unknown): boolean {
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    "ok" in result &&
-    result.ok === false
   );
 }

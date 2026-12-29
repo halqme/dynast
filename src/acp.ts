@@ -5,8 +5,8 @@ import {
   PROTOCOL_VERSION,
 } from "@agentclientprotocol/sdk";
 import { trackProcessTree } from "./process.ts";
-import { markdownWriter } from "./style.ts";
-import { question, showProgress, showToolCall } from "./terminal.ts";
+import { stepOutput } from "./progress.ts";
+import { question } from "./terminal.ts";
 
 export async function connect(
   command: string[],
@@ -30,11 +30,7 @@ export async function connect(
   })();
 
   let answer = "";
-  const prose = markdownWriter(showProgress);
-  const showTool = (title: string) => {
-    prose.end();
-    showToolCall(title);
-  };
+  const output = stepOutput();
   const titles = new Map<string, string>();
 
   const app = client({ name: "dynast" })
@@ -46,21 +42,21 @@ export async function connect(
         const { text } = update.content;
         if (!text) return;
         answer += text;
-        prose.write(text);
+        output.prose(text);
       } else if (update.sessionUpdate === "tool_call") {
         answer = "";
         titles.set(update.toolCallId, update.title);
-        showTool(update.title);
+        output.tool(update.toolCallId, update.title);
       } else if (update.sessionUpdate === "tool_call_update" && update.title) {
         if (titles.get(update.toolCallId) !== update.title)
-          showTool(update.title);
+          output.tool(update.toolCallId, update.title);
         titles.set(update.toolCallId, update.title);
       }
     })
     .onRequest(
       methods.client.session.requestPermission,
       async ({ params, signal }) => {
-        prose.end();
+        output.endProse();
         const { toolCall, options } = params;
         const title =
           toolCall.title ??
@@ -81,7 +77,7 @@ export async function connect(
       },
     );
 
-  const output = new WritableStream<Uint8Array>({
+  const toAgent = new WritableStream<Uint8Array>({
     async write(chunk) {
       child.stdin.write(chunk);
       await child.stdin.flush();
@@ -89,7 +85,7 @@ export async function connect(
   });
   try {
     const { stopReason } = await app.connectWith(
-      ndJsonStream(output, child.stdout),
+      ndJsonStream(toAgent, child.stdout),
       async (agent) => {
         await agent.request(methods.agent.initialize, {
           protocolVersion: PROTOCOL_VERSION,
@@ -119,7 +115,7 @@ export async function connect(
       { cause: error },
     );
   } finally {
-    prose.end();
+    output.endProse();
     killAgent();
   }
 }

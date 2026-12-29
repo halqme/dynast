@@ -36,7 +36,15 @@ which gets the whole request as its one argument. Above the box are the steps th
 Ctrl+C, or Ctrl+D in an empty box, pressed twice, leaves without running anything.
 The box opens only when stdin, stdout, and stderr are all a terminal.
 
+Options come before the request or the name:
+  --verbose   Keep all output of agents and commands on screen
+  --quiet     Print only the start, the end, and the result of each step, and change no line in place
+
 Output: what the graph returns, if it is a string, goes to stdout. Progress and questions go to stderr.
+In a terminal, a running step shows its last lines in place. When it ends, one line stays, with the
+answer of an agent or the last lines of a command that failed. Elsewhere, such as in a pipe, all output stays.
+Log: when output is shortened, all of it goes to a file in ~/.local/state/dynast/logs, or under
+XDG_STATE_HOME if that is set. The first step prints its path. Dynast does not delete old logs.
 Exit code: 0 when the graph ends or the box is left, 1 when it throws.
 Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds
 an answer or its number, and a closed stdin stops the graph.
@@ -61,6 +69,7 @@ const agent = `dynast agent ["request"]    Ask an agent once, without a graph
 
 Uses the same agent as steps do. See DYNAST_AGENT in \`dynast help run\`.
 Without a request, a box opens for writing one, as for \`dynast run\`.
+Takes --verbose and --quiet before the request, and shortens output and logs it as \`dynast run\` does.
 
 Output: the answer goes to stdout, and progress to stderr.
 Exit code: 1 when the agent fails, 0 otherwise.

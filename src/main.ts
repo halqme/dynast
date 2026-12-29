@@ -4,7 +4,9 @@ import { dirname, join, resolve } from "node:path";
 import { check, type Graph, route } from "./check.ts";
 import { commandHelp, overview } from "./help.ts";
 import * as dynast from "./index.ts";
+import { logText } from "./log.ts";
 import { killAllTrees } from "./process.ts";
+import { abandonSteps, setDetail } from "./progress.ts";
 import { skillList, skills } from "./skills.ts";
 import { showOutcome } from "./terminal.ts";
 
@@ -163,7 +165,19 @@ function isHelpFlag(word: string | undefined): boolean {
   return word === "--help" || word === "-h";
 }
 
-async function main([command, ...words]: string[]): Promise<number> {
+function takeLeadingOptions(words: string[]): string[] {
+  const [first, ...rest] = words;
+  if (first === undefined || isHelpFlag(first) || !/^--\S+$/.test(first))
+    return words;
+  if (first !== "--verbose" && first !== "--quiet")
+    throw new UserFacingError(`There is no option ${first}`);
+  setDetail(first === "--verbose" ? "verbose" : "quiet");
+  return takeLeadingOptions(rest);
+}
+
+async function main([command, ...given]: string[]): Promise<number> {
+  const takesOptions = command === "run" || command === "agent";
+  const words = takesOptions ? takeLeadingOptions(given) : given;
   const [first, ...rest] = words;
   if (command === undefined) {
     console.log(overview);
@@ -225,6 +239,7 @@ function finish(code: number): never {
 }
 
 function interrupt(code: number): never {
+  abandonSteps();
   showOutcome("idle");
   finish(code);
 }
@@ -243,7 +258,10 @@ try {
   showOutcome("done");
   finish(code);
 } catch (error) {
-  console.error(isDeliberate(error) ? error.message : Bun.inspect(error));
+  abandonSteps();
+  const reason = isDeliberate(error) ? error.message : Bun.inspect(error);
+  logText(reason);
+  console.error(reason);
   showOutcome("error");
   finish(1);
 }
