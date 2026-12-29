@@ -1,6 +1,6 @@
 /// <reference types="bun" preserve="true" />
 import { connect } from "./acp.ts";
-import { defaultAgent } from "./agents.ts";
+import { chooseAgent, requireRole } from "./agents.ts";
 import { withSkills } from "./agent-skills.ts";
 import { ANSWER_SERVER, askForFields } from "./answer.ts";
 import { streamAndCollect } from "./process.ts";
@@ -10,7 +10,7 @@ import {
   showStep,
   stepOutput,
 } from "./progress.ts";
-import { GraphMistake, runStep } from "./step.ts";
+import { GraphMistake, noteStep, runStep, type StepKind } from "./step.ts";
 import { question, showStepFailure } from "./terminal.ts";
 
 /**
@@ -30,8 +30,17 @@ export type Tools = { mcp: Record<string, McpServer> };
  */
 export type Launch = (ask: string, tools?: Tools) => Promise<string>;
 
+export { ref, type Ref } from "./ref.ts";
+
+const launchCommands = new WeakMap<Launch, string>();
+
 export type AgentOptions = {
-  /** The agent to start. Without it, the one in DYNAST_AGENT. */
+  /**
+   * A role from `agents` in dynast.config.ts, such as "strong". Without it, "default".
+   * dynast.local.ts can give a role another agent, and DYNAST_AGENT can give "default" one.
+   */
+  role?: string;
+  /** The agent to start. It wins over `role`, and nothing outside the graph changes it. */
   launch?: Launch;
   /** MCP servers the agent can use, by name. Read secrets from process.env, not from the file. */
   mcp?: Record<string, McpServer>;
@@ -56,7 +65,16 @@ export function step<T>(
   run: () => T | Promise<T>,
   cases?: NoInfer<T>[],
 ): Promise<T> {
-  return runStep(name, () => showStep(name, run), cases);
+  return stepOf("step", name, run, cases);
+}
+
+function stepOf<T>(
+  kind: StepKind,
+  name: string,
+  run: () => T | Promise<T>,
+  cases?: T[],
+): Promise<T> {
+  return runStep(name, () => showStep(name, run), cases, "program", kind);
 }
 
 /**
@@ -82,6 +100,7 @@ export async function agent(
   options: Launch | (AgentOptions & { fields?: Record<string, string> }) = {},
 ): Promise<string | Record<string, string>> {
   const {
+    role,
     launch,
     mcp = {},
     skills = [],
@@ -90,7 +109,19 @@ export async function agent(
   "function"
     ? { launch: options }
     : options;
+  if (role !== undefined) requireRole(role);
   const request = withSkills(ask, skills);
+  const chooseLaunch = (): Launch => {
+    const chosen = launch
+      ? { command: launchCommands.get(launch), from: "launch" }
+      : chooseAgent(role);
+    noteStep("agent", {
+      role: role ?? (launch ? null : "default"),
+      agent: chosen.command ?? null,
+      from: chosen.from,
+    });
+    return launch ?? acp(chosen.command as string);
+  };
   if (fields) {
     if (ANSWER_SERVER in mcp)
       throw new GraphMistake(
@@ -99,28 +130,36 @@ export async function agent(
     const example = Object.fromEntries(
       Object.keys(fields).map((field) => [field, ""]),
     );
-    return step(name, async () => {
-      const answer = await askForFields(fields, request, (request, server) =>
-        (launch ?? acp(defaultAgent()))(request, {
-          mcp: { ...mcp, [ANSWER_SERVER]: server },
-        }),
-      );
-      const text = Object.entries(answer)
-        .map(([field, value]) => `${field}: ${value}`)
-        .join("\n\n");
-      // The answer came through a tool call, so the output does not show it yet.
-      const output = stepOutput();
-      output.prose(text);
-      output.endProse();
-      keepAnswer(text);
-      return answer;
-    }, [example]);
+    return stepOf(
+      "agent",
+      name,
+      async () => {
+        const launcher = chooseLaunch();
+        const answer = await askForFields(fields, request, (request, server) =>
+          launcher(request, { mcp: { ...mcp, [ANSWER_SERVER]: server } }),
+        );
+        const text = Object.entries(answer)
+          .map(([field, value]) => `${field}: ${value}`)
+          .join("\n\n");
+        const output = stepOutput();
+        output.prose(text);
+        output.endProse();
+        keepAnswer(text);
+        return answer;
+      },
+      [example],
+    );
   }
-  return step(name, async () => {
-    const answer = await (launch ?? acp(defaultAgent()))(request, { mcp });
-    keepAnswer(answer);
-    return answer;
-  }, [""]);
+  return stepOf(
+    "agent",
+    name,
+    async () => {
+      const answer = await chooseLaunch()(request, { mcp });
+      keepAnswer(answer);
+      return answer;
+    },
+    [""],
+  );
 }
 
 /**
@@ -128,17 +167,22 @@ export async function agent(
  * `out` holds stdout and stderr together, without trailing newlines.
  */
 export function sh(command: string): Promise<{ ok: boolean; out: string }> {
-  return step(command, async () => {
-    const { ok, stdout } = await streamAndCollect(
-      ["sh", "-c", `exec 2>&1\n${command}`],
-      "dim",
-    );
-    if (!ok) keepFailureTail(stdout);
-    return { ok, out: stdout };
-  }, [
-    { ok: true, out: "" },
-    { ok: false, out: "" },
-  ]);
+  return stepOf(
+    "sh",
+    command,
+    async () => {
+      const { ok, stdout } = await streamAndCollect(
+        ["sh", "-c", `exec 2>&1\n${command}`],
+        "dim",
+      );
+      if (!ok) keepFailureTail(stdout);
+      return { ok, out: stdout };
+    },
+    [
+      { ok: true, out: "" },
+      { ok: false, out: "" },
+    ],
+  );
 }
 
 /**
@@ -184,6 +228,8 @@ export function ask(
  * `command` is split on spaces only. Write your own `Launch` when it needs quoting.
  */
 export function acp(command: string): Launch {
-  return (request, tools) =>
+  const launch: Launch = (request, tools) =>
     connect(command.trim().split(/\s+/), request, tools?.mcp ?? {});
+  launchCommands.set(launch, command.trim());
+  return launch;
 }

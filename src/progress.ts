@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { logStep, openLog } from "./log.ts";
+import { takeLogPath, LogLines, logStep } from "./log.ts";
+import { isNotOk } from "./step.ts";
 import { formatDuration, markdownWriter, oneLine, paint } from "./style.ts";
 import {
   canMoveCursor,
@@ -24,7 +25,7 @@ const FAILURE_LINES = 12;
 const REDRAW_MS = 100;
 const LONGEST_OPEN_LINE = 2000;
 
-const currentStep = new AsyncLocalStorage<BriefStep>();
+const currentStep = new AsyncLocalStorage<BriefStep | FullStep>();
 const running = new Set<BriefStep>();
 let redrawing: ReturnType<typeof setInterval> | undefined;
 let detail: "auto" | "verbose" | "quiet" = "auto";
@@ -39,7 +40,7 @@ export function stepOutput(): StepOutput {
 
 export function keepAnswer(answer: string): void {
   const step = currentStep.getStore();
-  if (!step || !answer.trim()) return;
+  if (!(step instanceof BriefStep) || !answer.trim()) return;
   const prose = markdownWriter((text) => {
     step.kept += text;
   });
@@ -51,7 +52,7 @@ export function keepAnswer(answer: string): void {
 
 export function keepFailureTail(out: string): void {
   const step = currentStep.getStore();
-  if (!step || !out) return;
+  if (!(step instanceof BriefStep) || !out) return;
   const lines = out.split("\n");
   const hidden = lines.length - FAILURE_LINES;
   if (hidden > 0)
@@ -66,7 +67,7 @@ export async function showStep<T>(
 ): Promise<T> {
   const live = detail === "auto" && canMoveCursor();
   if (!live && detail !== "quiet") return showFullStep(name, run);
-  const log = openLog();
+  const log = takeLogPath();
   if (log) showProgress(`${paint("dim", `Log: ${log}`)}\n`);
   const step = new BriefStep(name);
   reportWorking(name);
@@ -93,15 +94,55 @@ async function showFullStep<T>(
   name: string,
   run: () => T | Promise<T>,
 ): Promise<T> {
-  const start = performance.now();
+  const step = new FullStep(name);
   showStepStart(name);
   try {
-    const result = await run();
-    showStepEnd(name, performance.now() - start, !isNotOk(result));
+    const result = await currentStep.run(step, run);
+    const ok = !isNotOk(result);
+    showStepEnd(name, step.end(ok), ok);
     return result;
   } catch (error) {
+    step.end(false);
     showStepFailure(name);
     throw error;
+  }
+}
+
+class FullStep implements StepOutput {
+  private readonly start = performance.now();
+  private readonly screen = fullOutput();
+  private readonly log = new LogLines(this);
+
+  constructor(readonly name: string) {
+    logStep(this, []);
+  }
+
+  command(text: string, look: "plain" | "dim"): void {
+    this.screen.command(text, look);
+    this.log.add(text);
+  }
+
+  prose(text: string): void {
+    this.screen.prose(text);
+    this.log.add(text);
+  }
+
+  tool(id: string, title: string): void {
+    this.screen.tool(id, title);
+    this.log.flush();
+    logStep(this, [`  ・${title}`]);
+  }
+
+  endProse(): void {
+    this.screen.endProse();
+    this.log.flush();
+  }
+
+  end(ok: boolean): number {
+    this.endProse();
+    const took = performance.now() - this.start;
+    logStep(this, [`${ok ? "✓" : "✗"} ${formatDuration(took)}`]);
+    return took;
   }
 }
 
@@ -225,13 +266,4 @@ function finish(step: BriefStep, ok: boolean): void {
 function visibleLine(line: string): string {
   const [last = ""] = Bun.stripANSI(line).trimEnd().split("\r").slice(-1);
   return last.replaceAll("\t", "  ").replace(/\p{Cc}/gu, "");
-}
-
-function isNotOk(result: unknown): boolean {
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    "ok" in result &&
-    result.ok === false
-  );
 }

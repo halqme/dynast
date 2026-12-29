@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -10,7 +10,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const bin = process.env.DYNAST_BIN;
 const program = bin
@@ -281,9 +281,26 @@ function leftOnScreen(output: string): string {
   return lines.join("\n").trimEnd();
 }
 
-function readLog(): string {
-  const [name = ""] = readdirSync(join(dir, "state/dynast/logs"));
-  return readFileSync(join(dir, "state/dynast/logs", name), "utf8");
+function sessionFolders(project = dir): string[] {
+  const root = join(dir, "state/dynast", project);
+  if (!existsSync(root)) return [];
+  return readdirSync(root)
+    .sort()
+    .map((name) => join(root, name));
+}
+
+function readLog(file = "output.log"): string {
+  const [session = ""] = sessionFolders();
+  return readFileSync(join(session, file), "utf8");
+}
+
+type LogEvent = Record<string, unknown> & { event: string };
+
+function readEvents(session = sessionFolders()[0] ?? ""): LogEvent[] {
+  return readFileSync(join(session, "events.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
 }
 
 const withoutTimes = (text: string) =>
@@ -732,19 +749,23 @@ test("in a terminal, a step shows its last lines, and then leaves one line or it
   expect(readLog()).toContain(`▶ seq 1 14; sleep 0.3; exit 1\n1\n2\n3\n`);
 });
 
-test("in a terminal, --verbose keeps all output and writes no log", async () => {
+test("in a terminal, --verbose keeps all output, and the log still gets it", async () => {
   await put("dynast.config.ts", failing);
   const { left } = await inTerminal(["run", "--verbose", "x"]);
   expect(left).toContain("▶ quick\n✓ quick");
   expect(left).toContain("exit 1\n1\n2\n3\n");
-  expect(existsSync(join(dir, "state"))).toBe(false);
+  expect(left).not.toContain("Log:");
+  expect(readLog()).toContain(`▶ seq 1 14; sleep 0.3; exit 1\n1\n2\n3\n`);
 });
 
-test("without a terminal, all output stays, and --quiet shortens it", async () => {
+test("without a terminal, all output stays and goes to the log, and --quiet shortens it", async () => {
   await put("dynast.config.ts", failing);
   const all = await dynast(["run", "x"]);
   expect(all.err).toContain("exit 1\n1\n2\n3\n");
-  expect(existsSync(join(dir, "state"))).toBe(false);
+  expect(readLog()).toMatch(
+    /▶ seq 1 14; sleep 0\.3; exit 1\n1\n2\n3\n[^]*✗ \d/,
+  );
+  rmSync(join(dir, "state"), { recursive: true });
   const quiet = await dynast(["run", "--quiet", "x"]);
   expect(withoutTimes(quiet.err)).toBe(
     `LOG\n▶ quick\n✓ quick TIME\n▶ seq 1 14; sleep 0.3; exit 1\n✗ seq 1 14; sleep 0.3; exit 1 TIME\n  … 2 lines above\n${lastLines}`,
@@ -1062,4 +1083,295 @@ test("agent still works under its old name, and says the new one", async () => {
   const { out, err, code } = await dynast(["agent", "x"]);
   expect({ out, code }).toEqual({ out: "answer:x\n", code: 0 });
   expect(err).toContain("dynast agent is now dynast once");
+});
+
+describe("agent roles", () => {
+  const writeStubAgent = async (name: string) => {
+    await put(name, `#!/bin/sh\necho ${name}`);
+    return `${stub} ${join(dir, name)}`;
+  };
+  const twoRoles = `import { agent } from "dynast";
+export const agents = { default: AGENT_A, strong: AGENT_B };
+export default async () => (await agent("plain", "q")) + "|" + (await agent("hard", "q", { role: "strong" }));`;
+  const withAgents = async (graph = twoRoles) =>
+    put(
+      "dynast.config.ts",
+      graph
+        .replaceAll("AGENT_A", JSON.stringify(await writeStubAgent("a")))
+        .replaceAll("AGENT_B", JSON.stringify(await writeStubAgent("b"))),
+    );
+
+  test("a role picks its agent from dynast.config.ts, and DYNAST_AGENT changes only the default", async () => {
+    await withAgents();
+    expect((await dynast(["run", "x"], { agent: "" })).out).toBe("a|b\n");
+    expect(
+      (await dynast(["run", "x"], { agent: await writeStubAgent("env") })).out,
+    ).toBe("env|b\n");
+  });
+
+  test("dynast.local.ts replaces only the roles it names, wins over DYNAST_AGENT, and its graphs are ignored", async () => {
+    await withAgents();
+    const c = await writeStubAgent("c");
+    await put(
+      "dynast.local.ts",
+      `export const agents = { strong: ${JSON.stringify(c)} };
+export default async () => "a graph of its own";`,
+    );
+    const env = await writeStubAgent("env");
+    const { out, err } = await dynast(["run", "x"], { agent: env });
+    expect(out).toBe("env|c\n");
+    expect(err).not.toContain("local");
+    await put(
+      "dynast.local.ts",
+      `export const agents = { default: ${JSON.stringify(c)} };`,
+    );
+    expect((await dynast(["run", "x"], { agent: env })).out).toBe("c|b\n");
+  });
+
+  test("a step's launch wins over dynast.local.ts", async () => {
+    await withAgents(`import { acp, agent } from "dynast";
+export const agents = { default: AGENT_A, strong: AGENT_A };
+export default () => agent("fixed", "q", { role: "strong", launch: acp(AGENT_B) });`);
+    await put(
+      "dynast.local.ts",
+      `export const agents = { strong: ${JSON.stringify(await writeStubAgent("c"))} };`,
+    );
+    expect((await dynast(["run", "x"])).out).toBe("b\n");
+  });
+
+  test("dynast.local.ts with a role that dynast.config.ts lacks stops before anything runs", async () => {
+    await withAgents();
+    await put(
+      "dynast.local.ts",
+      `export const agents = { strnog: "agy acp" };`,
+    );
+    const { out, err, code } = await dynast(["run", "x"]);
+    expect({ out, code }).toEqual({ out: "", code: 1 });
+    expect(err).toContain(
+      "dynast.local.ts names a role that dynast.config.ts does not have: strnog",
+    );
+    expect(err).toContain("Roles in dynast.config.ts: default, strong");
+  });
+
+  test("dynast check reports a role that agents does not have", async () => {
+    await withAgents(`import { agent } from "dynast";
+export const agents = { default: AGENT_A };
+export default () => agent("hard", "q", { role: "strnog" });`);
+    const { err, code } = await dynast(["check"]);
+    expect(code).toBe(1);
+    expect(err).toContain(
+      'error: default (default): There is no agent role "strnog"',
+    );
+  });
+
+  test("once and chat use agents.default from dynast.config.ts", async () => {
+    await put(
+      "dynast.config.ts",
+      `export const agents = { default: ${JSON.stringify(await writeStubAgent("a"))} };
+export default async () => {};`,
+    );
+    expect((await dynast(["once", "x"], { agent: "" })).out).toBe("a\n");
+    await put(
+      "dynast.config.ts",
+      `export const agents = { default: ${JSON.stringify(stub)} };
+export default async () => {};`,
+    );
+    const { code } = await inTerminal(
+      ["chat"],
+      [[READY, "\x03\x03"]],
+      undefined,
+      "",
+    );
+    expect(code).toBe(0);
+    expect(readEvents(sessionFolders().at(-1))).toContainEqual(
+      expect.objectContaining({
+        event: "chat",
+        agent: stub,
+        from: "dynast.config.ts",
+      }),
+    );
+  });
+});
+
+describe("session logs", () => {
+  test("a run writes the session and each step's start and end to events.jsonl", async () => {
+    await put("agent", `#!/bin/sh\necho answered`);
+    await put(
+      "dynast.config.ts",
+      `import { agent, ask, sh, step } from "dynast";
+export const agents = { strong: ${JSON.stringify(scripted())} };
+export default async () => {
+  await ask("Go?", ["Yes", "No"]);
+  await Promise.all([step("same", () => {}), step("same", () => {})]);
+  await step("outer", () => step("inner", () => {}));
+  await sh("exit 3");
+  await agent("Work", "q", { role: "strong" });
+};`,
+    );
+    mkdirSync(join(dir, "sub"));
+    const { code } = await dynast(["run", "x"], {
+      cwd: join(dir, "sub"),
+      stdin: "No\n",
+    });
+    expect(code).toBe(0);
+    const [session] = sessionFolders();
+    expect(basename(session ?? "")).toStartWith(
+      new Date().toISOString().slice(0, 4),
+    );
+    const events = readEvents();
+    expect(events[0]).toMatchObject({
+      event: "session",
+      words: ["run", "x"],
+      cwd: join(dir, "sub"),
+      project: dir,
+      config: join(dir, "dynast.config.ts"),
+    });
+    const ends = events.filter((each) => each.event === "step end");
+    expect(ends.map(({ name, ok }) => [name, ok])).toEqual([
+      ["Go?", true],
+      ["same", true],
+      ["same", true],
+      ["inner", true],
+      ["outer", true],
+      ["exit 3", false],
+      ["Work", true],
+    ]);
+    expect(ends[0]).toMatchObject({ answer: "No" });
+    expect(ends[1]?.step).not.toBe(ends[2]?.step);
+    expect(ends.every((each) => typeof each.ms === "number")).toBe(true);
+    const outer = events.find(
+      (each) => each.event === "step start" && each.name === "outer",
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: "step start",
+        name: "inner",
+        parent: outer?.step,
+      }),
+    );
+    expect(ends.at(-1)).toMatchObject({
+      role: "strong",
+      agent: scripted(),
+      from: "dynast.config.ts",
+    });
+    expect(events.at(-1)).toMatchObject({ event: "end", code: 0 });
+  });
+
+  test("a step's start is written at once, so a crash shows where it stopped", async () => {
+    await put(
+      "dynast.config.ts",
+      `import { step } from "dynast";
+export default async () => { await step("fine", () => {}); await step("dies", () => process.exit(9)); };`,
+    );
+    expect((await dynast(["run", "x"])).code).toBe(9);
+    const names = readEvents()
+      .filter((each) => each.event.startsWith("step"))
+      .map(({ event, name }) => `${event}: ${name}`);
+    expect(names).toEqual([
+      "step start: fine",
+      "step end: fine",
+      "step start: dies",
+    ]);
+  });
+
+  test("once outside a project logs under the folder it ran in, and view and check leave no log", async () => {
+    await put("agent", `#!/bin/sh\necho answered`);
+    mkdirSync(join(dir, "elsewhere"));
+    await dynast(["once", "x"], { cwd: join(dir, "elsewhere") });
+    expect(sessionFolders(join(dir, "elsewhere"))).toHaveLength(1);
+    rmSync(join(dir, "state"), { recursive: true });
+    await put("dynast.config.ts", graphs);
+    await dynast(["check"]);
+    await dynast(["view"]);
+    expect(existsSync(join(dir, "state"))).toBe(false);
+  });
+
+  test("a chat and the graph it hands over to share one session, with the conversation in chat.md", async () => {
+    await put("dynast.config.ts", graphs);
+    await chatIn([
+      [READY, `first${SEND}`],
+      ["finished", "\t"],
+      ["What next with this request?", "\r"],
+      ...leaveAfter("fix:Request from"),
+    ]);
+    expect(sessionFolders()).toHaveLength(1);
+    expect(readLog("chat.md")).toMatch(
+      /^## Chat with .*\n\n### You\n\nfirst\n\n### .*\n\nAbout to use it\.\n\n- tool\n\n/,
+    );
+    expect(readLog("chat.md")).toContain("### Request\n\nRequest from: first");
+    expect(readEvents()).toContainEqual(
+      expect.objectContaining({
+        event: "graph start",
+        graph: "fix",
+        args: ["Request from: first"],
+      }),
+    );
+  });
+
+  test("with Git, the session keeps the commit, and a copy of dynast.config.ts that differs from it", async () => {
+    const git = (...args: string[]) =>
+      Bun.spawnSync(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args],
+        { cwd: dir },
+      )
+        .stdout.toString()
+        .trim();
+    await put(".gitignore", "state/\n");
+    await put("dynast.config.ts", graphs);
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "commit.gpgSign=false", "commit", "-q", "-m", "first");
+    const head = git("rev-parse", "HEAD");
+    await dynast(["run", "x"]);
+    expect(readEvents()[0]?.git).toEqual({
+      head,
+      configCommit: head,
+      uncommittedChanges: false,
+      configChanged: false,
+    });
+    expect(
+      existsSync(join(sessionFolders()[0] ?? "", "dynast.config.ts")),
+    ).toBe(false);
+    const changed = `${graphs}\n// changed\n`;
+    await put("dynast.config.ts", changed);
+    await dynast(["run", "x"]);
+    const second = sessionFolders()[1] ?? "";
+    expect(readEvents(second)[0]?.git).toMatchObject({
+      uncommittedChanges: true,
+      configChanged: true,
+    });
+    expect(readFileSync(join(second, "dynast.config.ts"), "utf8")).toBe(
+      changed,
+    );
+  });
+});
+
+test("ref logs each new value, and a change inside it at the next step, but not in dynast check", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { ref, step } from "dynast";
+export default async () => {
+  const fixes = ref("fixes", 0);
+  const seen = ref("seen", []);
+  while (fixes.value < 2) {
+    await step("try", () => {});
+    fixes.value++;
+    seen.value.push(fixes.value);
+  }
+};`,
+  );
+  expect((await dynast(["check"])).code).toBe(0);
+  expect(existsSync(join(dir, "state"))).toBe(false);
+  expect((await dynast(["run", "x"])).code).toBe(0);
+  const changes = readEvents()
+    .filter((each) => each.event === "ref")
+    .map(({ name, from, to, seen }) => ({ name, from, to, seen }));
+  expect(changes).toEqual([
+    { name: "fixes", from: undefined, to: 0, seen: "creation" },
+    { name: "seen", from: undefined, to: [], seen: "creation" },
+    { name: "fixes", from: 0, to: 1, seen: "assignment" },
+    { name: "seen", from: [], to: [1], seen: "step start" },
+    { name: "fixes", from: 1, to: 2, seen: "assignment" },
+    { name: "seen", from: [1], to: [1, 2], seen: "graph end" },
+  ]);
 });

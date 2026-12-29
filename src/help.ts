@@ -46,13 +46,25 @@ Options come before the request or the name:
 Output: what the graph returns, if it is a string, goes to stdout. Progress and questions go to stderr.
 In a terminal, a running step shows its last lines in place. When it ends, one line stays, with the
 answer of an agent or the last lines of a command that failed. Elsewhere, such as in a pipe, all output stays.
-Log: when output is shortened, all of it goes to a file in ~/.local/state/dynast/logs, or under
-XDG_STATE_HOME if that is set. The first step prints its path. Dynast does not delete old logs.
+Log: each start of run, chat, or once keeps a session folder, also in a pipe and with --verbose or
+--quiet. It is ~/.local/state/dynast/<project>/<time>-<id>/, or under XDG_STATE_HOME if that is set,
+where <project> is the folder of dynast.config.ts, or else this folder. It holds:
+  events.jsonl       The session and its Git commit, each step's start and end, and changes of refs
+  chat.md            The conversation, when there was a chat
+  output.log         All output of agents and commands
+  dynast.config.ts   A copy, when it differs from the last commit
+When output is shortened, the first step prints the path of output.log. Dynast does not delete old logs.
 Exit code: 0 when the graph ends, 1 when it throws. From the box, 0 when you leave it.
 Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds
 an answer or its number, and a closed stdin stops the graph.
-Agent: DYNAST_AGENT names the one for steps that name none, as the command that starts it over ACP,
-such as DYNAST_AGENT="agy acp". Without it, such a step stops and lists the ACP agents installed.`;
+Agents: each is the command that starts it over ACP, such as "agy acp". \`export const agents\` in
+dynast.config.ts names them by role, such as { default: "agy acp", strong: "…" }, and a step picks
+one with \`role\`. dynast.local.ts beside it, kept out of Git, can replace roles with its own
+\`agents\`, and only that is read from it. A step's agent comes from the first that has it:
+  With launch       That launcher, always
+  "default"         dynast.local.ts, then DYNAST_AGENT, then dynast.config.ts
+  Any other role    dynast.local.ts, then dynast.config.ts
+Without one, the step stops and lists the ACP agents installed.`;
 
 const check = `dynast check [files...]    Print the chart as Mermaid source
 dynast view [files...]     Draw the chart as text
@@ -92,14 +104,14 @@ A / at the start of a line lists the graphs. Choosing one opens the box for it, 
 what you were writing. Before talking, only what you were writing goes.
 After a graph runs, a new box opens, and the conversation is gone.
 
-Agent: the one in DYNAST_AGENT. See \`dynast help run\`.
+Agent: the "default" one. See Agents in \`dynast help run\`.
 The chat opens only when stdin, stdout, and stderr are all a terminal.`;
 
 const once = `dynast once ["request"]    Ask an agent once, without a graph
 
-Uses the same agent as steps do. See DYNAST_AGENT in \`dynast help run\`.
+Uses the "default" agent, as steps without a role do. See Agents in \`dynast help run\`.
 Without a request, a box opens for writing one, as for \`dynast run\`.
-Takes --verbose and --quiet before the request, and shortens output and logs it as \`dynast run\` does.
+Takes --verbose and --quiet before the request, and shortens output and keeps a log as \`dynast run\` does.
 
 Output: the answer goes to stdout, and progress to stderr.
 Exit code: 1 when the agent fails, 0 otherwise.

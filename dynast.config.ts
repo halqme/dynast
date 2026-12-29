@@ -1,8 +1,10 @@
-import { acp, agent, ask, sh, step } from "dynast";
+import { agent, ask, sh, step } from "dynast";
 
-const opus = acp("env ANTHROPIC_MODEL=opus claude-agent-acp");
-const sonnet = acp("env ANTHROPIC_MODEL=sonnet claude-agent-acp");
-const haiku = acp("env ANTHROPIC_MODEL=haiku claude-agent-acp");
+export const agents = {
+  default: "env ANTHROPIC_MODEL=sonnet claude-agent-acp",
+  strong: "env ANTHROPIC_MODEL=opus claude-agent-acp",
+  fast: "env ANTHROPIC_MODEL=haiku claude-agent-acp",
+};
 
 // A person decides what to commit, so agents leave their work uncommitted.
 const LEAVE_UNCOMMITTED =
@@ -11,14 +13,16 @@ const LEAVE_UNCOMMITTED =
 export default async function change(request: string) {
   requireRequest(request);
   const start = await head();
-  await agent("Do the work", request + LEAVE_UNCOMMITTED, opus);
+  await agent("Do the work", request + LEAVE_UNCOMMITTED, {
+    role: "strong",
+  });
   return review(request, start);
 }
 
 export async function review(request?: string, start?: string) {
   if (start !== undefined && (await head()) !== start) await uncommit(start);
   if (await isLargeChange())
-    await agent("Clean up the comments", "/pstack:no-comments", sonnet);
+    await agent("Clean up the comments", "/pstack:no-comments");
   await pass();
   const goal = request
     ? `\nAlso report anything this request asked for that the changes do not do.\n${request}`
@@ -36,7 +40,7 @@ export async function review(request?: string, start?: string) {
       await agent(
         "Make the requested change",
         `A person looked at the uncommitted changes and wants this changed. Do only that.${LEAVE_UNCOMMITTED}\n${next}`,
-        opus,
+        { role: "strong" },
       );
       await pass();
       continue;
@@ -44,7 +48,6 @@ export async function review(request?: string, start?: string) {
     const findings = await agent(
       "Review the changes",
       `Read the uncommitted changes, including new files. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.${goal}`,
-      sonnet,
     );
     const fix = await ask(
       "Fix the findings?",
@@ -56,7 +59,6 @@ export async function review(request?: string, start?: string) {
     await agent(
       "Fix the findings",
       `Verify these findings and fix the ones that hold.${LEAVE_UNCOMMITTED}${wish}\n${findings}`,
-      sonnet,
     );
     await pass();
   }
@@ -125,7 +127,6 @@ async function pass() {
     await agent(
       "Fix the checks",
       `The checks fail. Fix the cause.${LEAVE_UNCOMMITTED}\n${result.out.slice(-20_000)}`,
-      sonnet,
     );
   }
 }
@@ -137,7 +138,7 @@ async function commit() {
       "Write the commit message",
       `Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit.${correction}`,
       {
-        launch: haiku,
+        role: "fast",
         fields: {
           title: "The subject line, in the style of git log",
           details:

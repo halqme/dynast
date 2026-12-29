@@ -1,18 +1,17 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { defaultAgent } from "./agents.ts";
+import { chooseAgent, GRAPH_FILE, LOCAL_FILE, useAgents } from "./agents.ts";
 import { ANSWER_COMMAND, serveAnswer } from "./answer.ts";
 import { check, type Graph, route } from "./check.ts";
 import { commandHelp, overview } from "./help.ts";
 import * as dynast from "./index.ts";
-import { logText } from "./log.ts";
+import { logEvent, logFailure, openSession } from "./log.ts";
 import { killAllTrees } from "./process.ts";
 import { abandonSteps, setDetail } from "./progress.ts";
+import { logChangedRefs } from "./ref.ts";
 import { skillList, skills } from "./skills.ts";
 import { showOutcome } from "./terminal.ts";
-
-const GRAPH_FILE = "dynast.config.ts";
 
 class UserFacingError extends Error {}
 
@@ -34,26 +33,53 @@ Bun.plugin({
   },
 });
 
-async function loadGraphs(file: string) {
-  process.chdir(dirname(file));
+async function loadGraphs(file: string, { moveThere = true } = {}) {
+  if (moveThere) process.chdir(dirname(file));
+  const shared: Record<string, unknown> = await import(file);
+  const localFile = join(dirname(file), LOCAL_FILE);
+  const local: Record<string, unknown> = existsSync(localFile)
+    ? await import(localFile)
+    : {};
+  useAgents(shared.agents, local.agents);
   const graphs = new Map<string, Graph>();
-  for (const [name, value] of Object.entries(await import(file))) {
+  for (const [name, value] of Object.entries(shared)) {
     if (typeof value === "function") graphs.set(name, value as Graph);
   }
   return graphs;
 }
 
+async function runGraph(name: string, graph: Graph, args: string[]) {
+  logEvent({ event: "graph start", graph: name, args });
+  const start = performance.now();
+  const ms = () => Math.round(performance.now() - start);
+  try {
+    const result = await graph(...args);
+    logChangedRefs("graph end");
+    logEvent({ event: "graph end", graph: name, ok: true, ms: ms() });
+    return result;
+  } catch (error) {
+    logChangedRefs("graph end");
+    logEvent({ event: "graph end", graph: name, ok: false, ms: ms() });
+    throw error;
+  }
+}
+
+function graphName(exported: string, graph: Graph): string {
+  return exported === "default" ? graph.name || "default" : exported;
+}
+
 function choose(
   graphs: Map<string, Graph>,
   words: string[],
-): [Graph, string[]] {
+): [Graph, string[], string] {
   const usual = graphs.get("default");
   const [first, ...rest] = words;
   if (first !== undefined) {
     const named =
       graphs.get(first) ?? (usual?.name === first ? usual : undefined);
-    if (named) return [named, rest];
-    if (usual && rest.length === 0) return [usual, words];
+    if (named) return [named, rest, first];
+    if (usual && rest.length === 0)
+      return [usual, words, graphName("default", usual)];
   }
   const names = [...graphs].map(([name, graph]) =>
     name === "default" ? `  ${graph.name || "default"} (default)` : `  ${name}`,
@@ -69,12 +95,8 @@ function choose(
   );
 }
 
-async function askAgent(request: string, command = defaultAgent()) {
-  const answer = await dynast.agent(
-    "Ask the agent",
-    request,
-    dynast.acp(command),
-  );
+async function askAgent(request: string) {
+  const answer = await dynast.agent("Ask the agent", request);
   const alreadyOnScreen = process.stdout.isTTY && process.stderr.isTTY;
   if (!alreadyOnScreen) await Bun.write(Bun.stdout, `${answer}\n`);
 }
@@ -87,11 +109,11 @@ function canCompose(): boolean {
 }
 
 async function composeForAgent() {
-  const command = defaultAgent();
+  chooseAgent();
   const { compose } = await import("./composer.ts");
   const composed = await compose([{ label: "an agent" }]);
   if (composed?.kind !== "send") return quit();
-  return askAgent(composed.request, command);
+  return askAgent(composed.request);
 }
 
 type Destination = {
@@ -109,11 +131,12 @@ function listGraphs(graphs: Map<string, Graph>): Destination[] {
       const isDefault = name === "default";
       let steps: Promise<readonly string[]> | undefined;
       return {
-        label: isDefault ? `${graph.name || "default"} (default)` : name,
-        name: isDefault ? graph.name || "default" : name,
+        label: isDefault ? `${graphName(name, graph)} (default)` : name,
+        name: graphName(name, graph),
         isDefault,
         steps: () => (steps ??= route(graph)),
-        start: async (request) => graph(request),
+        start: async (request) =>
+          runGraph(graphName(name, graph), graph, [request]),
       };
     });
 }
@@ -133,7 +156,7 @@ async function runAndStay(destination: Destination, request: string) {
   } catch (error) {
     abandonSteps();
     const reason = reasonFor(error);
-    logText(reason);
+    logFailure(reason);
     console.error(reason);
     showOutcome("error");
   }
@@ -145,9 +168,6 @@ type Next =
 
 async function writeAndRun(first: Next["mode"]): Promise<never> {
   const file = findGraphFile();
-  let command = first === "chat" || !file ? defaultAgent() : undefined;
-  if (!file && first === "write")
-    console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
   const destinations: Destination[] = file
     ? listGraphs(await loadGraphs(file))
     : [
@@ -155,9 +175,12 @@ async function writeAndRun(first: Next["mode"]): Promise<never> {
           label: "an agent",
           isDefault: true,
           steps: async () => [],
-          start: (request) => askAgent(request, command),
+          start: (request) => askAgent(request),
         },
       ];
+  let chatAgent = first === "chat" || !file ? chooseAgent() : undefined;
+  if (!file && first === "write")
+    console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
   const [{ compose }, { chat }, { openSession }] = await Promise.all([
     import("./composer.ts"),
     import("./chat.ts"),
@@ -170,13 +193,14 @@ async function writeAndRun(first: Next["mode"]): Promise<never> {
   while (true) {
     if (next.mode === "chat") {
       try {
-        command ??= defaultAgent();
+        chatAgent ??= chooseAgent();
       } catch (error) {
         console.error(reasonFor(error));
         next = { mode: "write", draft: next.draft, target: 0 };
         continue;
       }
-      const agentCommand = command;
+      const agentCommand = chatAgent.command;
+      logEvent({ event: "chat", agent: agentCommand, from: chatAgent.from });
       const ended = await chat({
         agentName: agentCommand,
         open: (events) => openSession(agentCommand.trim().split(/\s+/), events),
@@ -244,8 +268,13 @@ async function run(words: string[]) {
     console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
     return askAgent(request);
   }
-  const [graph, args] = choose(await loadGraphs(file), words);
-  await printResult(await graph(...args));
+  const [graph, args, name] = choose(await loadGraphs(file), words);
+  await printResult(await runGraph(name, graph, args));
+}
+
+async function loadAgents() {
+  const file = findGraphFile();
+  if (file) await loadGraphs(file, { moveThere: false });
 }
 
 type Draw = (diagram: string) => string | Promise<string>;
@@ -317,6 +346,7 @@ async function main([command, ...given]: string[]): Promise<number> {
     console.log(help);
     return 0;
   }
+  if (LOGGED.has(command)) startSession();
   if (command === "run") {
     await run(words);
     return 0;
@@ -331,10 +361,12 @@ async function main([command, ...given]: string[]): Promise<number> {
     );
   const isOnce = command === "once" || command === "agent";
   if (isOnce && words.length === 0 && canCompose()) {
+    await loadAgents();
     await composeForAgent();
     return 0;
   }
   if (isOnce && first !== undefined && rest.length === 0) {
+    await loadAgents();
     await askAgent(first);
     return 0;
   }
@@ -361,6 +393,18 @@ async function main([command, ...given]: string[]): Promise<number> {
   throw new UserFacingError(help ?? overview);
 }
 
+const LOGGED = new Set(["run", "chat", "once", "agent"]);
+
+function startSession() {
+  const config = findGraphFile();
+  openSession({
+    words: process.argv.slice(2),
+    cwd: process.cwd(),
+    project: config ? dirname(config) : process.cwd(),
+    config,
+  });
+}
+
 function isDeliberate(error: unknown): error is Error {
   return (
     error instanceof UserFacingError ||
@@ -369,6 +413,7 @@ function isDeliberate(error: unknown): error is Error {
 }
 
 function finish(code: number): never {
+  logEvent({ event: "end", code });
   killAllTrees();
   process.exit(code);
 }
@@ -395,7 +440,7 @@ try {
 } catch (error) {
   abandonSteps();
   const reason = reasonFor(error);
-  logText(reason);
+  logFailure(reason);
   console.error(reason);
   showOutcome("error");
   finish(1);

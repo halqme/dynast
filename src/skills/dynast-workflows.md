@@ -21,7 +21,7 @@ Workflow skills and methods mix two things: the order of work, and how to do eac
    | "Ask the user", "wait for approval"   | `ask`                                                      |
    | "In parallel"                         | `Promise.all`, with a separate place for each writer       |
    | "For each task"                       | A `step` that reads a list, then `for`                     |
-   | "Use model X for this role"           | A launcher, such as `acp("env ANTHROPIC_MODEL=… …")`       |
+   | "Use model X for this role"           | A role in `agents`, such as `{ role: "strong" }`           |
    | Advice on how to do one piece         | The request to that agent, or a skill named in the request |
    | Rules for managing subagents or todos | Nothing. The graph does this now                           |
 
@@ -52,7 +52,7 @@ Checked against pstack 0.15.48. Read the installed files, because names and step
 | `arena`                                     | The same, or `Promise.all` over worktrees when you want to see each candidate        |
 | `swarm`                                     | `Promise.all`, unless the workers need the cloud                                     |
 | `principle-*`                               | Name one in a request where it changes the work. Turn the checkable part into a gate |
-| Role lines in the `pstack-models` rule      | One launcher per role                                                                |
+| Role lines in the `pstack-models` rule      | One entry per role in `export const agents`, used with `{ role: … }`                 |
 
 Its autonomy rules carry over as they are: reversible work goes on without a question, and `ask` comes before an irreversible write.
 

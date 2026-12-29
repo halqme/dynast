@@ -1,5 +1,5 @@
 import { drawFlowchart, type Edge, type FlowNode } from "./flowchart.ts";
-import { GraphMistake, rehearseWith, type AnsweredBy } from "./step.ts";
+import { GraphMistake, rehearseWith, type AnsweredBy } from "./rehearsal.ts";
 
 export type Graph = (...args: string[]) => unknown;
 

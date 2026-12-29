@@ -44,7 +44,7 @@ export DYNAST_AGENT="opencode acp"       # OpenCode
 export DYNAST_AGENT="claude-agent-acp"   # Claude Code, after npm install -g @agentclientprotocol/claude-agent-acp
 ```
 
-A single step can pick its own agent with `acp(...)`. A step that names none, without `DYNAST_AGENT`, stops and lists the ACP agents that are installed.
+A project can name its agents instead, as described in [Agents and roles](#agents-and-roles). A step that finds none stops and lists the ACP agents that are installed.
 
 ## Use
 
@@ -57,7 +57,7 @@ dynast run "Add a --json flag to the list command"
 
 A long request is easier to write in the terminal. Run `dynast run` without one, and a box opens as in a chat: Enter starts a new line, Meta+Enter or Cmd+Enter sends the request, and Tab gives it to another graph. Above the box are the steps the chosen graph takes. A `/` at the start of a line lists the graphs and `/chat`, even after you wrote the request: choosing one takes away only that word. A `/` word that is not on the list, such as `/pstack:no-comments`, stays in the request. When the graph ends, or fails with its reason left on screen, a new box opens. Press Ctrl+C or Ctrl+D twice to leave.
 
-Before a graph runs, `dynast chat` helps settle what to ask for, such as the requirements or a design. It opens a conversation with the agent in `DYNAST_AGENT`, which remembers what you said until you leave. The agent reads files freely, and is told to change files only when you ask. Dynast allows each of its tool calls once without asking you, so nothing but that instruction holds it back. When you are ready, press Tab: the agent writes the conversation up as one request, and you give it to the default graph, pick another graph by name, edit it in your editor, or keep talking. Or write `/` and a graph's name: the request goes into the box for that graph, to read before you send it. After the graph, a new box opens, and the conversation is gone.
+Before a graph runs, `dynast chat` helps settle what to ask for, such as the requirements or a design. It opens a conversation with the `default` agent, which remembers what you said until you leave. The agent reads files freely, and is told to change files only when you ask. Dynast allows each of its tool calls once without asking you, so nothing but that instruction holds it back. When you are ready, press Tab: the agent writes the conversation up as one request, and you give it to the default graph, pick another graph by name, edit it in your editor, or keep talking. Or write `/` and a graph's name: the request goes into the box for that graph, to read before you send it. After the graph, a new box opens, and the conversation is gone.
 
 `dynast view` follows every path without running any step, draws the chart in the terminal, and reports mistakes such as loops that never end or code that throws a `TypeError`.
 
@@ -128,11 +128,72 @@ Before a graph runs, `dynast chat` helps settle what to ask for, such as the req
 
 </details>
 
-In a terminal, a running step shows its last few lines. When it ends, one line stays with how long it took, followed by the answer of an agent or the last lines of a command that failed. The rest goes to a log file, whose path is printed at the first step. `dynast run --verbose "request"` keeps everything on screen instead. In a pipe or CI, all output is printed, and `--quiet` shortens it. Options come before the request.
+In a terminal, a running step shows its last few lines. When it ends, one line stays with how long it took, followed by the answer of an agent or the last lines of a command that failed. The rest is in the log, whose path is printed at the first step. `dynast run --verbose "request"` keeps everything on screen instead. In a pipe or CI, all output is printed, and `--quiet` shortens it. Options come before the request.
 
 When the graph asks you something, pick an answer with the arrow keys or its number, and press Enter. Some questions end with a row where you can write your own answer, and some take only text. In the chart, a question to a person is a hexagon, which `dynast view` draws with `<` and `>` at its sides.
 
 Dynast runs in any terminal. In one that supports the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501), such as [Rex](https://www.superlogical.com/rex), it also reports whether it is working, waiting for you, done, or failed, so you can see from outside the tab when a graph needs an answer. Nothing is reported when stderr is not a terminal.
+
+### Agents and roles
+
+Write the graphs in `dynast.config.ts`, and share it. It can also name the agents for the project, by role:
+
+```ts
+// dynast.config.ts
+export const agents = {
+  default: "claude-agent-acp",
+  strong: "env ANTHROPIC_MODEL=opus claude-agent-acp",
+  fast: "env ANTHROPIC_MODEL=haiku claude-agent-acp",
+};
+
+await agent("Do the work", request, { role: "strong" });
+```
+
+Each value is the command that starts the agent over ACP. The project chooses the role names. `default` is for steps without a role, `dynast chat`, and `dynast once`.
+
+Someone who uses another agent replaces roles in `dynast.local.ts` beside it. Keep that file out of Git. Of `dynast.local.ts` only `agents` is read, so graphs belong in `dynast.config.ts`. It replaces only the roles it names, and a role that `dynast.config.ts` does not have is an error, so that a mistyped name shows:
+
+```ts
+// dynast.local.ts
+export const agents = { strong: "opencode acp" };
+```
+
+A step's agent comes from the first of these that has it:
+
+| Role                 | Where its agent comes from                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| A step with `launch` | That launcher, always. Nothing outside the graph changes it                                                       |
+| `default`            | `dynast.local.ts`, then `DYNAST_AGENT`, then `dynast.config.ts`                                                   |
+| Any other role       | `dynast.local.ts`, then `dynast.config.ts`. `DYNAST_AGENT` does not apply, as every role would get the same agent |
+
+`dynast view` and `dynast check` report a step whose role `dynast.config.ts` does not have.
+
+### Logs
+
+Each start of `dynast run`, `dynast chat`, or `dynast once` is a session, with a folder of its own, also in a pipe and with `--verbose` or `--quiet`. A chat and the graphs it hands over to, and every graph that one start runs, share the folder. `dynast view` and `dynast check` keep none.
+
+```text
+~/.local/state/dynast/<project>/<time>-<id>/
+  events.jsonl       The session, each step's start and end, and changes of refs
+  chat.md            The whole conversation, when there was a chat
+  output.log         Everything that agents and commands wrote
+  dynast.config.ts   A copy, when it differs from the last commit
+```
+
+The folder is under `XDG_STATE_HOME` instead, when it is set. `<project>` is the path of the folder that holds `dynast.config.ts`, or else of the folder where Dynast started. Each step's start is written as it starts, so a run that crashed shows where it stopped. Its end has whether it failed, how long it took, the answer of a question, and for an agent, the role, the command, and where that came from. Steps have numbers, so ones with the same name, or that run in parallel, stay apart. In a Git repository the session also holds HEAD, the last commit that changed `dynast.config.ts`, and whether anything is uncommitted. A log that cannot be written does not stop the run, and old logs are not deleted.
+
+To see in the log how a graph went, such as how often a loop ran, keep the value in a `ref`:
+
+```ts
+import { ref } from "dynast";
+
+const fixes = ref("fixes", 0); // The name for the log
+fixes.value++; // 0 → 1 goes to events.jsonl
+```
+
+Setting `.value` logs the change at once. A change inside the value, such as `list.value.push(x)`, is logged at the start or end of the next step. In `dynast view` and `dynast check` a ref works the same, and logs nothing.
+
+### Graphs and arguments
 
 `export default` is the graph that `dynast run "request"` uses. Every other exported function is a graph you run by name, with the rest of the words as its arguments: `dynast run review 12`. Without a `dynast.config.ts`, `dynast run "request"` asks an agent once.
 
@@ -167,12 +228,13 @@ until bun test; do dynast once "Fix the failing tests"; done
 | `sh(command)`                    | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
 | `ask(question, answers, field?)` | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
 | `acp(command)`                   | Makes a `launch` for an agent that speaks ACP, such as `acp("agy acp")`                 |
+| `ref(name, value)`               | Holds a value in `.value`, and logs each change                                         |
 
-The options of `agent` are a `launch`, or an object that can hold one, the MCP servers the agent may use, and skills for it to follow:
+The options of `agent` are a `launch`, or an object that can hold a role or a `launch`, the MCP servers the agent may use, and skills for it to follow:
 
 ```ts
 await agent("Make the design", request, {
-  launch: acp("agy acp"), // Without it, the agent in DYNAST_AGENT
+  role: "strong", // Without it, "default". A launch, such as acp("agy acp"), wins over it
   mcp: {
     figma: {
       url: "https://mcp.example.com/figma",

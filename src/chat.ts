@@ -19,6 +19,7 @@ import {
   takeSwitch,
   writingBox,
 } from "./composer.ts";
+import { replaceChat, startChatLog } from "./log.ts";
 import { formatDuration, paint } from "./style.ts";
 import { showStatus } from "./terminal.ts";
 
@@ -72,6 +73,8 @@ export function chat(options: ChatOptions): Promise<ChatEnd | undefined> {
   const done = Promise.withResolvers<ChatEnd | undefined>();
 
   const entries: Entry[] = [];
+  const chatLog = startChatLog();
+  const record = () => replaceChat(chatLog, transcript(agentName, entries));
   let phase:
     | "idle"
     | "answering"
@@ -115,6 +118,7 @@ export function chat(options: ChatOptions): Promise<ChatEnd | undefined> {
     const entry: Entry = { kind, text };
     entries.push(entry);
     lastAnswer = undefined;
+    record();
     draw();
     return entry;
   };
@@ -220,6 +224,7 @@ export function chat(options: ChatOptions): Promise<ChatEnd | undefined> {
     } finally {
       lastAnswer = undefined;
       showsTurn = true;
+      record();
     }
   }
 
@@ -401,6 +406,7 @@ export function chat(options: ChatOptions): Promise<ChatEnd | undefined> {
 
   function leave(ended?: ChatEnd) {
     phase = "over";
+    record();
     clearInterval(ticking);
     disarm();
     session?.close();
@@ -658,4 +664,22 @@ export function chat(options: ChatOptions): Promise<ChatEnd | undefined> {
   if (options.send && options.draft) void send(options.draft);
   else if (options.draft) editor.setText(options.draft);
   return done.promise;
+}
+
+const HEADINGS: Record<Entry["kind"], string> = {
+  you: "You",
+  agent: "Agent",
+  tool: "Tool",
+  note: "Note",
+  error: "Error",
+  request: "Request",
+};
+
+function transcript(agentName: string, entries: readonly Entry[]): string {
+  const said = entries.map(({ kind, text }) =>
+    kind === "tool"
+      ? `- ${text}`
+      : `### ${kind === "agent" ? agentName : HEADINGS[kind]}\n\n${text.trim()}`,
+  );
+  return [`## Chat with ${agentName}`, ...said].join("\n\n");
 }
