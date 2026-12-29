@@ -21,7 +21,7 @@
   "scripts": {
     "build": "bun run build:types && bun run build:bin",
     "build:bin": "bun compile --aot-allow-code-from-disk --outfile=dist/dynast src/main.ts",
-    "build:types": "tsc --ignoreConfig --declaration --emitDeclarationOnly --target esnext --module preserve --strict --skipLibCheck --allowImportingTsExtensions --types bun --outDir dist src/index.ts",
+    "build:types": "bun build --dts --target=bun --packages=external --outdir=dist src/index.ts",
     "check": "bun lint && bun fmt --check . && bun check && bun test",
     "format": "bun fmt --write .",
     "lint": "bun lint",
@@ -35,8 +35,5 @@
     "@mermaid-js/diagram-flowchart": "13.0.0",
     "@mermaid-js/mermaid-base": "13.0.0",
     "@types/bun": "^1.5.0"
-  },
-  "devDependencies": {
-    "typescript": "^7.1.2"
   }
 }
