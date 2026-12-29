@@ -258,8 +258,11 @@ async function pick<T extends string>(
     redraw();
   });
   const decoder = new TextDecoder();
-  const onData = (data: Buffer) =>
-    keys.process(decoder.decode(data, { stream: true }));
+  // The composer leaves stdin decoding text by itself, so data can already be a string.
+  const onData = (data: Buffer | string) =>
+    keys.process(
+      typeof data === "string" ? data : decoder.decode(data, { stream: true }),
+    );
 
   const { stdin } = process;
   const restore = () => {

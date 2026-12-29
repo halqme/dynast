@@ -93,16 +93,15 @@ export function compose(
   let quitArmed: ReturnType<typeof setTimeout> | undefined;
   const leave = (request?: string) => {
     clearTimeout(quitArmed);
+    // Erase the box by drawing nothing. A forced render would also wipe what was on screen before.
     tui.clear();
+    tui.renderNow();
+    tui.stop();
     if (request !== undefined) {
       // Leave only the request on screen, as a question leaves only its answer.
-      tui.addChild(
-        new Text(paint(["bold", "yellow"], `? Request for ${label()}`), 0, 0),
-      );
-      tui.addChild(new Text(request, 0, 0));
+      const title = paint(["bold", "yellow"], `? Request for ${label()}`);
+      process.stdout.write(`\r\x1b[J${title}\n${request}\n`);
     }
-    tui.renderNow(true);
-    tui.stop();
     done.resolve(request === undefined ? undefined : { request, target });
   };
 
