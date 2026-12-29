@@ -25,26 +25,40 @@ export async function review(request?: string, start?: string) {
     : "";
   while (true) {
     if (!(await hasChanges())) return "There are no uncommitted changes left";
-    const next = await ask("The checks pass. What next?", [
-      "Commit",
-      "Review",
-      "Stop",
-    ]);
+    const next = await ask(
+      "The checks pass. What next?",
+      ["Commit", "Review", "Stop"],
+      "Write what to change",
+    );
     if (next === "Stop") return;
     if (next === "Commit") return commit();
+    if (next !== "Review") {
+      await agent(
+        "Make the requested change",
+        `A person looked at the uncommitted changes and wants this changed. Do only that.${LEAVE_UNCOMMITTED}\n${next}`,
+        opus,
+      );
+      await pass();
+      continue;
+    }
     const findings = await agent(
       "Review the changes",
       `Read the uncommitted changes, including new files. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.${goal}`,
       sonnet,
     );
-    if ((await ask("Fix the findings?", ["Fix", "Leave"])) === "Fix") {
-      await agent(
-        "Fix the findings",
-        `Verify these findings and fix the ones that hold.${LEAVE_UNCOMMITTED}\n${findings}`,
-        sonnet,
-      );
-      await pass();
-    }
+    const fix = await ask(
+      "Fix the findings?",
+      ["Fix", "Leave"],
+      "Write which ones to fix, or how",
+    );
+    if (fix === "Leave") continue;
+    const wish = fix === "Fix" ? "" : `\nA person says how:\n${fix}`;
+    await agent(
+      "Fix the findings",
+      `Verify these findings and fix the ones that hold.${LEAVE_UNCOMMITTED}${wish}\n${findings}`,
+      sonnet,
+    );
+    await pass();
   }
 }
 
@@ -117,24 +131,31 @@ async function pass() {
 }
 
 async function commit() {
-  const { title, details } = await agent(
-    "Write the commit message",
-    "Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit.",
-    {
-      launch: haiku,
-      fields: {
-        title: "The subject line, in the style of git log",
-        details:
-          "The body: what changed and why, without repeating the title. Leave it empty when the title says enough",
+  let correction = "";
+  while (true) {
+    const { title, details } = await agent(
+      "Write the commit message",
+      `Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit.${correction}`,
+      {
+        launch: haiku,
+        fields: {
+          title: "The subject line, in the style of git log",
+          details:
+            "The body: what changed and why, without repeating the title. Leave it empty when the title says enough",
+        },
       },
-    },
-  );
-  if (
-    (await ask("Commit everything with this message?", ["Yes", "No"])) === "No"
-  )
-    return;
-  await step("Commit", async () => {
-    await Bun.$`git add -A`;
-    await Bun.$`git -c commit.gpgSign=false commit --no-gpg-sign -m ${title} -m ${details}`;
-  });
+    );
+    const answer = await ask(
+      "Commit everything with this message?",
+      ["Yes", "No"],
+      "Write what to change in the message",
+    );
+    if (answer === "No") return;
+    if (answer === "Yes")
+      return step("Commit", async () => {
+        await Bun.$`git add -A`;
+        await Bun.$`git -c commit.gpgSign=false commit --no-gpg-sign -m ${title} -m ${details}`;
+      });
+    correction = `\nA person read this message:\n${title}\n\n${details}\n\nThey want this changed:\n${answer}`;
+  }
 }
