@@ -3,6 +3,11 @@ import { watchSilence } from "./silence.ts";
 import { showProgress } from "./terminal.ts";
 
 const running = new Set<number>();
+let noteStart: ((pid: number) => void) | undefined;
+
+export function onProcessStart(listener: (pid: number) => void): void {
+  noteStart = listener;
+}
 
 export async function streamAndCollect(
   command: string[],
@@ -17,6 +22,7 @@ export async function streamAndCollect(
     stderr: "pipe",
   });
   running.add(child.pid);
+  noteStart?.(child.pid);
   const silence = watchSilence();
   try {
     let all = "";
@@ -50,6 +56,7 @@ export async function streamAndCollect(
 
 export function trackProcessTree(pid: number): () => void {
   running.add(pid);
+  noteStart?.(pid);
   return function killTree() {
     killTrees([pid]);
     running.delete(pid);

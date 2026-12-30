@@ -9,6 +9,7 @@ import * as dynast from "./index.ts";
 import { logEvent, logFailure, openSession } from "./log.ts";
 import { killAllTrees } from "./process.ts";
 import { abandonSteps, setDetail } from "./progress.ts";
+import { resume } from "./resume.ts";
 import { endSilences, silentAfter } from "./silence.ts";
 import { runAndLogGraph, subgraphName } from "./step.ts";
 import { skillList, skills } from "./skills.ts";
@@ -263,6 +264,35 @@ async function run(words: string[]) {
   await printResult(await runGraph(name, graph, args));
 }
 
+async function goOn(words: string[]) {
+  const [session, ...rest] = words;
+  if (rest.length > 0)
+    throw new UserFacingError(
+      "dynast resume takes the name of one session folder, or nothing",
+    );
+  const file = findGraphFile();
+  if (file === undefined)
+    throw new UserFacingError(
+      `No ${GRAPH_FILE} found, so there is no run to resume`,
+    );
+  const stop = (reason: string): never => {
+    console.error(reason);
+    return interrupt(1);
+  };
+  const { graph: name, args } = resume(dirname(file), session, stop);
+  const graphs = await loadGraphs(file);
+  const usual = graphs.get("default");
+  const graph =
+    graphs.get(name) ??
+    (usual && graphName("default", usual) === name ? usual : undefined) ??
+    [...graphs.values()].find((each) => subgraphName(each) === name);
+  if (graph === undefined)
+    throw new UserFacingError(
+      `${GRAPH_FILE} no longer has the graph "${name}" that the run ran`,
+    );
+  await printResult(await runGraph(name, graph, args as string[]));
+}
+
 async function loadAgents() {
   const file = findGraphFile();
   if (file) await loadGraphs(file, { moveThere: false });
@@ -325,7 +355,10 @@ function takeLeadingOptions(words: string[]): string[] {
 
 async function main([command, ...given]: string[]): Promise<number> {
   const takesOptions =
-    command === "run" || command === "once" || command === "agent";
+    command === "run" ||
+    command === "resume" ||
+    command === "once" ||
+    command === "agent";
   const words = takesOptions ? takeLeadingOptions(given) : given;
   const [first, ...rest] = words;
   if (command === undefined) {
@@ -354,6 +387,10 @@ async function main([command, ...given]: string[]): Promise<number> {
   }
   if (command === "chat") {
     await startChat(words);
+    return 0;
+  }
+  if (command === "resume") {
+    await goOn(words);
     return 0;
   }
   if (command === "agent")
@@ -402,7 +439,7 @@ async function main([command, ...given]: string[]): Promise<number> {
   throw new UserFacingError(help ?? overview);
 }
 
-const LOGGED = new Set(["run", "chat", "once", "agent"]);
+const LOGGED = new Set(["run", "resume", "chat", "once", "agent"]);
 
 function startSession() {
   const config = findGraphFile();

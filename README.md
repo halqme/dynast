@@ -170,13 +170,14 @@ A step's agent comes from the first of these that has it:
 
 ### Logs
 
-Each start of `dynast run`, `dynast chat`, or `dynast once` is a session, with a folder of its own, also in a pipe and with `--verbose` or `--quiet`. A chat and the graphs it hands over to, and every graph that one start runs, share the folder. `dynast view` and `dynast check` keep none.
+Each start of `dynast run`, `dynast resume`, `dynast chat`, or `dynast once` is a session, with a folder of its own, also in a pipe and with `--verbose` or `--quiet`. A chat and the graphs it hands over to, and every graph that one start runs, share the folder. `dynast view` and `dynast check` keep none.
 
 ```text
 ~/.local/state/dynast/<project>/<time>-<id>/
   events.jsonl       The session, each graph's and step's start and end, waits for a person, silences, and changes of refs
   chat.md            The whole conversation, when there was a chat
   output.log         Everything that agents and commands wrote
+  results.jsonl      What each step of a graph returned, and the files after it, for dynast resume
   dynast.config.ts   A copy, when it differs from the last commit
 ```
 
@@ -193,6 +194,32 @@ fixes.value++; // 0 → 1 goes to events.jsonl
 
 Setting `.value` logs the change at once. A change inside the value, such as `list.value.push(x)`, is logged at the start or end of the next step. In `dynast view` and `dynast check` a ref works the same, and logs nothing.
 
+### Resume
+
+When a run is cut off, by a crash, Ctrl+C, a closed terminal, or a step that failed, `dynast resume` goes on with the newest run in the project, and `dynast resume <session>` with another, named by its session folder. It runs the same graph again from its start, with the same arguments, but each step that had finished gives its kept result instead of running, and shows one line for it: `↺ <step> · result kept`. A failure that the graph went on from is given again, as an error with the same name and message. The step that was cut off runs again, and so does the failure that stopped the graph. So does a step whose result does not come back exactly as it was, such as an instance of a class; `undefined`, a `Date`, and a `Map` come back. A step is known by where it is in the graph, its name and kind, what it was given, such as its request, role, skills, or the source of its function, and how many times that came up before. It is not known by the command of its role, so you may give a role another agent before you resume. Once the graph takes another way, because a step is new or runs again, no later result is used, though steps that ran beside it in parallel keep theirs. Graphs need nothing for this.
+
+Before the first step that runs, Dynast compares the files with those after the last finished step. A step cut off halfway leaves files that the steps after it do not expect, and so do your own edits since. When they differ, it lists them with their line counts, and you choose:
+
+| Choice    | What happens                                                                                                                                                                                                      |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Stop`    | Nothing changes, and Dynast ends. It is first, so a hurried Enter changes nothing. `dynast resume` can go on later                                                                                                |
+| `Go on`   | The graph goes on with the files as they are                                                                                                                                                                      |
+| `Restore` | Dynast prints the ID of a Git tree that holds the files as they were, and the `git restore` command that brings them back. Then it puts the files back, and goes on. What is staged, ignored files, and HEAD stay |
+
+When only HEAD has moved, such as by a commit you made, you choose between `Stop` and `Go on`, and HEAD stays where it is. Outside Git nothing can be compared, so Dynast says so and asks the same.
+
+After `kill -9`, the commands and agents that Dynast started keep running, and keep changing files. So Dynast records the processes that a run starts, and refuses to resume while one of them, or one that it started, still runs, and names each with its ID. It also refuses while the run itself still goes on. A resume is a session of its own, which says in its log which run it goes on with, and it can be cut off and resumed in turn.
+
+The limits:
+
+- Only the repository of `dynast.config.ts` is compared, not another worktree that a step worked in through `cwd`.
+- A step cut off while steps beside it in parallel finished may have left unfinished work in the files that those steps recorded. In one folder that work cannot be told apart, so `Restore` cannot take it out, and when the files do not differ nothing is asked. Dynast names such a step before the first step that runs. Give steps that write in parallel a git worktree each, through `cwd`.
+- Outside effects of a step that was cut off, such as a push, are not undone, and may happen twice.
+- Code between steps runs again. A graph that ended by its own `throw` between steps ends there again.
+- Ignored files are not compared or restored.
+- A step is known by the source of its function, not by the values it reads from around it.
+- Every run records the files after each step as `git.snapshot` does, so it stores untracked files in the repository's object database. Files that hold secrets belong in `.gitignore`.
+
 ### Graphs and arguments
 
 `export default` is the graph that `dynast run "request"` uses. Every other exported function is a graph you run by name, with the rest of the words as its arguments: `dynast run review 12`. Without a `dynast.config.ts`, `dynast run "request"` asks an agent once.
@@ -205,6 +232,7 @@ Setting `.value` logs the change at once. A change inside the value, such as `li
 | `dynast run "request"`        | Run the default graph                                         |
 | `dynast run <name> [args...]` | Run a named graph                                             |
 | `dynast run`                  | Write requests in the terminal, and pick graphs with Tab or / |
+| `dynast resume [session]`     | Go on with a run that was cut off, keeping what its steps did |
 | `dynast view [files...]`      | Follow every path without running steps, and draw the chart   |
 | `dynast check [files...]`     | The same, but print the chart as Mermaid source               |
 | `dynast once ["request"]`     | Ask an agent once, without a graph                            |

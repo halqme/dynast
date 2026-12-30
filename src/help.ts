@@ -8,6 +8,7 @@ Usage:
   dynast run "request"           Run the default graph
   dynast run <name> [args...]    Run a named graph
   dynast run                     Write requests in the terminal, and pick graphs with Tab or /
+  dynast resume [session]        Go on with a run that was cut off, keeping what its steps did
   dynast check [files...]        Follow every path without running steps, and print a chart and mistakes
   dynast view [files...]         Do the same as check, but draw the chart as text
   dynast once ["request"]        Ask an agent once, without a graph
@@ -46,14 +47,17 @@ Options come before the request or the name:
 Output: what the graph returns, if it is a string, goes to stdout. Progress and questions go to stderr.
 In a terminal, a running step shows its last lines in place. When it ends, one line stays, with the
 answer of an agent or the last lines of a command that failed. Elsewhere, such as in a pipe, all output stays.
-Log: each start of run, chat, or once keeps a session folder, also in a pipe and with --verbose or
+Log: each start of run, resume, chat, or once keeps a session folder, also in a pipe and with --verbose or
 --quiet. It is ~/.local/state/dynast/<project>/<time>-<id>/, or under XDG_STATE_HOME if that is set,
 where <project> is the folder of dynast.config.ts, or else this folder. It holds:
   events.jsonl       The session and its Git commit, each step's start and end,
                      waits for a person, silences, and changes of refs
   chat.md            The conversation, when there was a chat
   output.log         All output of agents and commands
+  results.jsonl      What each step of a graph returned, and the files after it, for dynast resume
   dynast.config.ts   A copy, when it differs from the last commit
+The files are recorded as git.snapshot does, so every run stores untracked files in the
+repository's object database. Files that hold secrets belong in .gitignore.
 Silence: an agent or sh step with no sign of life for 5 minutes is shown once and logged, and keeps
 running. DYNAST_SILENT_AFTER sets the seconds, and 0 turns it off.
 When output is shortened, the first step prints the path of output.log. Dynast does not delete old logs.
@@ -68,6 +72,46 @@ one with \`role\`. dynast.local.ts beside it, kept out of Git, can replace roles
   "default"         dynast.local.ts, then DYNAST_AGENT, then dynast.config.ts
   Any other role    dynast.local.ts, then dynast.config.ts
 Without one, the step stops and lists the ACP agents installed.`;
+
+const resume = `dynast resume              Go on with the newest run in this project
+dynast resume <session>    Go on with another, named by its session folder
+
+For a run that was cut off: a crash, Ctrl+C, a closed terminal, or a step that failed.
+Runs the same graph again from its start, with the same arguments, but each step that had finished
+gives its kept result instead of running. Each shows one line: ↺ <step> · result kept.
+A failure that the graph went on from is given again, as an error with the same name and message.
+These run for real: the step that was cut off, the failure that stopped the graph, a step whose
+result does not come back exactly as it was (such as an instance of a class), and, once the graph
+takes another way, every step after that. A step is new to the run when it was added, its name
+or the source of its function changed, or it was given something else, such as another request.
+An agent may be another command for its role now.
+
+Before the first step that runs, the files are compared with those after the last finished step.
+When they differ, they are listed with their line counts, and you choose:
+  Stop      Change nothing, and end. dynast resume can go on later
+  Go on     Go on with the files as they are
+  Restore   Put the files back, and go on. First prints the ID of a Git tree that holds the files
+            as they were, and the command that brings them back. Changes only the working tree:
+            not what is staged, not ignored files, and not HEAD
+When only HEAD has moved, such as by a commit of yours, you choose Stop or Go on. HEAD is never
+moved. Outside Git nothing can be compared, so you are asked Stop or Go on.
+
+It refuses while the run still goes on, and while a process that the run started, or one that
+such a process started, still runs, and names it. After kill -9 they keep running and writing.
+A resume is a session of its own, and can itself be cut off and resumed.
+Takes --verbose and --quiet before the session.
+
+Limits:
+  Only the repository of dynast.config.ts is compared, not another worktree that a step worked
+  in through cwd.
+  A step cut off while parallel steps finished may have left unfinished work in the files recorded
+  after them. It cannot be told apart, so Restore cannot take it out, and Dynast names the step.
+  Give steps that write in parallel a git worktree each, through cwd.
+  Outside effects of a step that was cut off, such as a push, are not undone, and may happen twice.
+  Code between steps runs again, and a graph that ended by its own throw between steps ends there again.
+  Ignored files are not compared or restored.
+  A step is known by the source of its function, not by the values that it reads from around it.
+Exit code: as for run, and 1 when you choose Stop or nobody can answer.`;
 
 const check = `dynast check [files...]    Print the chart as Mermaid source
 dynast view [files...]     Draw the chart as text
@@ -139,6 +183,7 @@ Each one is a complete SKILL.md, so to keep one, send the output to a file of yo
 
 export const commandHelp = new Map([
   ["run", run],
+  ["resume", resume],
   ["check", check],
   ["view", check],
   ["chat", chat],

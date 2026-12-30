@@ -209,6 +209,30 @@ There is no part for branches, pushes, merges, or worktrees. Use `sh`, such as `
 
 `Promise.all` runs steps at the same time and draws a fork and a join. Agents that edit files at the same time need a folder each: give each one a git worktree in `cwd`. When one throws and nothing catches it, the graph ends, and Dynast stops every process it started. When something catches it, the others keep running. Use `Promise.allSettled` to wait for all of them and look at each result.
 
+## Resume
+
+`dynast resume` goes on with the newest run in the project that did not end, and `dynast resume <session>` with the one in that session folder. It runs the same graph again from its start, with the same arguments, and each step that had finished gives its kept result instead of running. It shows one line for each, `↺ <step> · result kept`, in every output mode, and logs it. Graphs need nothing for this.
+
+- Every graph run, from `run`, the request box, or `chat`, keeps `results.jsonl` in its session folder. In a chat, the last graph of the session is the one resumed. Failing to keep something prints `Cannot keep results for dynast resume` once, and changes nothing in the run.
+- A step is known by the graphs and steps around it, its name and kind, what it was given, and how many times all of that came up before. What it was given is the request with its skills, role, skills, `mcp`, `cwd`, and `fields` of `agent`, the same and the choices of `decide`, the command of `sh`, the choices and field of `ask`, the arguments of a `git` part, and the source of the function of `step`. The command of a role is not part of it, so a role may have another agent when you resume.
+- A result is kept only when it comes back exactly as it was. Plain data, `undefined`, `Date`, `Map`, `Set`, and `BigInt` do. An instance of a class does not, and a function cannot, so such a step runs again.
+- A failure that the graph went on from, such as one it caught, is given again, as an `Error` with the same `name` and `message`. The failure that stopped the graph is not, and that step runs again. So does the step that was cut off.
+- Once a step runs for real, no result is used of a step that, in the old run, started after that step had ended. When the old run never started that step, because it is new or was given something else, no result is used after it at all. A step that was still running at the cut changed no result of the others, so parallel steps that finished keep theirs.
+
+Before the first step that runs for real, the working tree and HEAD of the repository of `dynast.config.ts` are compared with those after the last finished step. When files differ, they are listed with their line counts, and the person chooses `Stop`, `Go on` with the files as they are, or `Restore`. `Stop` is first and changes nothing, and stdin that closes stops the same way, with exit code 1. `Restore` prints the ID of a tree that holds the present files and the `git restore` command that brings them back, then makes the working tree as it was, with files that were added, deleted, or changed since. It changes nothing that is staged, no ignored file, and not HEAD. When only HEAD has moved, the choice is `Stop` or `Go on`, and HEAD stays. Outside Git the files cannot be compared, and the choice is the same.
+
+`dynast resume` refuses while the run still goes on, and while a process that the run started, or one that such a process started, still runs. It names each by its ID and command. A process is recognized by its ID and the time it started, so an ID that another program got since does not count. A resume is a session of its own, whose `resume` event names the run it goes on with, and it can be cut off and resumed in turn. Resuming a resume that ended early, even at its question, still uses every result of the run that it resumed.
+
+The limits:
+
+- Only the repository of `dynast.config.ts` is compared, not another worktree that a step worked in through `cwd`.
+- A step cut off while steps beside it in parallel finished may have left unfinished work in the files recorded after those steps. In one folder that work cannot be told apart, so `Restore` cannot take it out, and when the files do not differ nothing is asked. Before the first step that runs for real, before any question, one line names such steps, leaving out those that touch no files, such as `ask`. Give steps that write in parallel a git worktree each, through `cwd`.
+- Outside effects of a step that was cut off, such as a push, are not undone, and may happen twice.
+- Code between steps runs again. A graph that ended by its own `throw` between steps ends there again.
+- Ignored files are not compared or restored.
+- A `step` is known by the source of its function, not by the values it reads from around it.
+- Every run takes a snapshot as `git.snapshot` does after each step, and so stores untracked files in the repository's object database. Files that hold secrets belong in `.gitignore`.
+
 ## How the checker works
 
 `dynast check` calls each graph many times. It replaces every step with one of its example results, until each result of each step has been followed. No step body runs. It then draws what it saw.
@@ -247,6 +271,7 @@ A graph made with `graph` is drawn in two ways. `dynast view` draws it as one bo
 | `dynast run "request"`               | Runs the default graph. Without a graph file, asks an agent once                                    |
 | `dynast run <name> [args...]`        | Runs a graph by name. The words become its arguments, all strings, and missing ones are `undefined` |
 | `dynast run`                         | In a terminal, a box for a request. After each graph, a new box. `/` switches graphs or to `/chat`  |
+| `dynast resume [session]`            | Goes on with the newest run, or the one in that session folder. See [Resume](#resume)               |
 | `dynast check [files...]`            | Follows every path, and prints Mermaid to stdout and messages to stderr                             |
 | `dynast view [files...]`             | The same, with the chart drawn as text                                                              |
 | `dynast once "request"`              | Asks an agent once, and prints the answer. `dynast agent` is its old name                           |
@@ -255,22 +280,23 @@ A graph made with `graph` is drawn in two ways. `dynast view` draws it as one bo
 | `dynast skill [name]`                | Prints a skill. Without a name, prints `dynast`                                                     |
 | `dynast help [command]`              | Explains one command, or lists them all. `dynast <command> --help` does the same                    |
 
-`run` and `once` take `--verbose` or `--quiet` before their other words. In a terminal, only the last lines of a running step are shown, and what stays is one line for each step, the answers of agents, and the last 12 lines of a failed `sh`. `--verbose` keeps all output. Outside a terminal all output is printed, and `--quiet` shortens it. When output is shortened, the first step prints the path of the log that holds all of it. What a step returns is never shortened.
+`run`, `resume`, and `once` take `--verbose` or `--quiet` before their other words. In a terminal, only the last lines of a running step are shown, and what stays is one line for each step, the answers of agents, and the last 12 lines of a failed `sh`. `--verbose` keeps all output. Outside a terminal all output is printed, and `--quiet` shortens it. When output is shortened, the first step prints the path of the log that holds all of it. What a step returns is never shortened.
 
 A single word after `run` that matches a graph runs that graph. Anything else is the request for the default graph, and must be in quotes.
 
 ## Session logs
 
-Each start of `dynast run`, `dynast chat`, or `dynast once` is one session, logged whatever the options and whether or not output goes to a terminal. A chat, the graphs it hands over to, and every graph of one start share it. `dynast check`, `dynast view`, and the rehearsal behind the steps shown in the request box log nothing.
+Each start of `dynast run`, `dynast resume`, `dynast chat`, or `dynast once` is one session, logged whatever the options and whether or not output goes to a terminal. A chat, the graphs it hands over to, and every graph of one start share it. `dynast check`, `dynast view`, and the rehearsal behind the steps shown in the request box log nothing.
 
 The folder is `~/.local/state/dynast/<project>/<time>-<id>/`, or the same under `XDG_STATE_HOME`. `<project>` is the absolute path of the folder of `dynast.config.ts`, or of the folder Dynast started in when there is none. `<time>` is the real time of the start, in UTC, and `<id>` is random. Writing is synchronous, and a folder or file that cannot be written prints `Cannot write a log` once without stopping the run. Old sessions are never deleted.
 
-| File               | What it holds                                                                                                  |
-| ------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `events.jsonl`     | One JSON object per line, each with `time` and `event`                                                         |
-| `output.log`       | Everything agents and commands printed, under `▶ <step name>`, and each question with its answer               |
-| `chat.md`          | Every chat of the session in Markdown: the messages, the agent's answers, tool calls, and the request it wrote |
-| `dynast.config.ts` | A copy of the graph file, when Git shows it as changed or new                                                  |
+| File               | What it holds                                                                                                                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `events.jsonl`     | One JSON object per line, each with `time` and `event`                                                                                                                                                     |
+| `output.log`       | Everything agents and commands printed, under `▶ <step name>`, and each question with its answer                                                                                                           |
+| `chat.md`          | Every chat of the session in Markdown: the messages, the agent's answers, tool calls, and the request it wrote                                                                                             |
+| `results.jsonl`    | For `dynast resume`, readable only by you: each graph's arguments, each step's start, and its end with what it returned or threw and the working tree and HEAD after it, and the processes the run started |
+| `dynast.config.ts` | A copy of the graph file, when Git shows it as changed or new                                                                                                                                              |
 
 The events:
 
@@ -289,6 +315,9 @@ The events:
 | `ref`           | `ref` (a number for the ref), `name`, `from`, `to`, and `seen`: `creation`, `assignment`, `step start`, `step end`, or `graph end`, with `step` for the two at a step                                                                                                                                  |
 | `graph end`     | `graph`, `id`, `ok`, `ms`                                                                                                                                                                                                                                                                              |
 | `chat`          | `agent`, `from`, when a chat opens                                                                                                                                                                                                                                                                     |
+| `resume`        | `run`, the session folder of the run that this session goes on with                                                                                                                                                                                                                                    |
+| `step kept`     | `name`, for a step that gave its kept result instead of running                                                                                                                                                                                                                                        |
+| `keep failed`   | `message`, when something for `dynast resume` could not be kept. The run goes on                                                                                                                                                                                                                       |
 | `error`         | `message`, the reason a graph or the command stopped                                                                                                                                                                                                                                                   |
 | `end`           | `code`, the exit code. Missing when the process was killed                                                                                                                                                                                                                                             |
 

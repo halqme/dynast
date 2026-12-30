@@ -33,10 +33,8 @@ export function openSession(start: SessionStart): void {
   if (opened) return;
   opened = true;
   const now = new RealDate();
-  const state =
-    process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
   try {
-    const parent = join(state, "dynast", start.project);
+    const parent = sessionsFolder(start.project);
     mkdirSync(parent, { recursive: true, mode: 0o700 });
     folder = makeFolder(parent, now);
     events = openSync(join(folder, "events.jsonl"), "a", 0o600);
@@ -65,6 +63,16 @@ export function openSession(start: SessionStart): void {
     pid: process.pid,
     ...(git && { git }),
   });
+}
+
+export function sessionsFolder(project: string): string {
+  const state =
+    process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return join(state, "dynast", project);
+}
+
+export function sessionFolder(): string | undefined {
+  return folder;
 }
 
 function makeFolder(parent: string, now: Date): string {

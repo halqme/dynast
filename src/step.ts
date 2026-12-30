@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { KeptRun } from "./keep.ts";
 import { logEvent } from "./log.ts";
 import { logChangedRefs, toLoggable } from "./ref.ts";
 import { currentRehearsal, GraphMistake, type StepKind } from "./rehearsal.ts";
@@ -10,7 +11,14 @@ export {
   type StepKind,
 } from "./rehearsal.ts";
 
-type RunRecord = { id: number; facts: Record<string, unknown>; name?: string };
+type Place = { run: KeptRun; key: string };
+
+type RunRecord = {
+  id: number;
+  facts: Record<string, unknown>;
+  name?: string;
+  place?: Place;
+};
 
 const records = new AsyncLocalStorage<RunRecord>();
 let lastRunId = 0;
@@ -20,11 +28,17 @@ export async function runStep<T>(
   run: () => T | Promise<T>,
   cases: readonly T[] = [],
   kind: StepKind = "step",
+  given?: unknown,
 ): Promise<T> {
   const rehearsal = currentRehearsal();
   if (rehearsal) return (await rehearsal.step(name, cases, kind)) as T;
-  const record: RunRecord = { id: ++lastRunId, facts: {}, name };
+  const place = placeIn(records.getStore()?.place, kind, name, given);
+  const kept = await place?.run.kept(place.key, name);
+  if (kept && "error" in kept) throw kept.error;
+  if (kept) return kept.result as T;
+  const record: RunRecord = { id: ++lastRunId, facts: {}, name, place };
   const parent = records.getStore()?.id;
+  place?.run.stepStarted(place.key, name, kind);
   logChangedRefs("step start", record.id);
   logEvent({
     event: "step start",
@@ -48,9 +62,11 @@ export async function runStep<T>(
   };
   try {
     const result = await records.run(record, run);
+    await place?.run.stepEnded(place.key, name, { result });
     end(!isNotOk(result), kind === "ask" ? { answer: result } : {});
     return result;
   } catch (error) {
+    await place?.run.stepEnded(place.key, name, { error });
     end(false, {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -91,8 +107,12 @@ export async function runAndLogGraph<T>(
   args: readonly unknown[],
   run: () => T | Promise<T>,
 ): Promise<T> {
-  const record: RunRecord = { id: ++lastRunId, facts: {} };
-  const parent = records.getStore()?.id;
+  const outer = records.getStore();
+  const place = outer
+    ? placeIn(outer.place, "graph", name, undefined)
+    : { run: await KeptRun.start(name, args), key: "" };
+  const record: RunRecord = { id: ++lastRunId, facts: {}, place };
+  const parent = outer?.id;
   logEvent({
     event: "graph start",
     graph: name,
@@ -114,11 +134,27 @@ export async function runAndLogGraph<T>(
   try {
     const result = await records.run(record, run);
     end(true);
+    if (!outer) place?.run.graphEnded(true);
     return result;
   } catch (error) {
     end(false);
+    if (!outer) place?.run.graphEnded(false, error);
     throw error;
   }
+}
+
+function placeIn(
+  outer: Place | undefined,
+  kind: StepKind | "graph",
+  name: string,
+  given: unknown,
+): Place | undefined {
+  return (
+    outer && {
+      run: outer.run,
+      key: outer.run.key(outer.key, kind, name, given),
+    }
+  );
 }
 
 export function noteStep(event: string, facts: Record<string, unknown>): void {

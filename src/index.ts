@@ -118,16 +118,17 @@ export function step<T>(
   run: () => T | Promise<T>,
   cases?: NoInfer<T>[],
 ): Promise<T> {
-  return stepOf("step", name, run, cases);
+  return stepOf("step", name, run, cases, { run });
 }
 
 function stepOf<T>(
   kind: StepKind,
   name: string,
   run: () => T | Promise<T>,
-  cases?: T[],
+  cases: T[] | undefined,
+  given: Record<string, unknown>,
 ): Promise<T> {
-  return runStep(name, () => showStep(name, run), cases, kind);
+  return runStep(name, () => showStep(name, run), cases, kind, given);
 }
 
 /**
@@ -167,6 +168,7 @@ export async function agent(
     if (role !== undefined) requireRole(role);
   } else requireAcpRole(role);
   const request = withSkills(ask, skills);
+  const given = { request, role, skills, mcp, cwd, fields };
   const chooseLaunch = () => {
     const chosen = launch
       ? { command: launchCommands.get(launch), from: "launch" as const }
@@ -196,6 +198,7 @@ export async function agent(
         return answer;
       },
       [example],
+      given,
     );
   }
   return stepOf(
@@ -208,6 +211,7 @@ export async function agent(
       return answer;
     },
     [""],
+    given,
   );
 }
 
@@ -347,6 +351,7 @@ export async function decide<const T extends string>(
       return choice as T;
     },
     [...choices],
+    { request, choices, role, skills, mcp, cwd },
   );
 }
 
@@ -378,6 +383,7 @@ export function sh(command: string): Promise<{ ok: boolean; out: string }> {
       { ok: true, out: "" },
       { ok: false, out: "" },
     ],
+    { command },
   );
 }
 
@@ -415,6 +421,7 @@ export function ask(
     },
     field === undefined ? choices : [...choices, field],
     "ask",
+    { choices, field },
   );
 }
 

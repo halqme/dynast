@@ -124,7 +124,7 @@ The reviewer gets the original request, or it could not notice missing work. The
 ### Loops and failures
 
 - **Bound every loop that an agent drives,** and throw a message that says what still fails. Two to five attempts is usual, because an agent that failed three times on the same output rarely succeeds on the tenth. A loop that a person can leave needs no bound.
-- **There is no resume.** A graph that stops starts again from its first step. For long work, keep progress in files or commits, and make the later phases graphs of their own with `graph`, exported, so that `dynast run implement` can pick up from there.
+- **`dynast resume` goes on with a run that was cut off,** and the graph needs nothing for it. It runs the graph again from the start, and each step that had finished gives its kept result instead of running. The code between steps runs again, so keep outside effects inside steps. A step is known by its name, kind, place, and what it was given, and for `step` by the source of its function, not by the values that function reads from around it. A result that does not come back exactly, such as an instance of a class, is made again, so return plain data, `Date`s, and `Map`s. Before the first step that runs, the person is asked about files that are not as the last finished step left them. `dynast-reference` lists the limits.
 - **The chart does not show a `catch` around an agent.** The checker never makes a step throw, so test that path yourself. Often it is better not to catch: stopping is the right end for a graph that cannot continue.
 
 ### Parallel work

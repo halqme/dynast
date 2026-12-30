@@ -1,0 +1,97 @@
+/**
+ * A process is known by its ID and the time it started, because once it ends, another program
+ * can get the same ID.
+ */
+export type Started = { pid: number; started: number };
+
+export type Running = Started & { parent: number; command: string };
+
+/** `ps` gives the time since a start in whole seconds, and the clocks are read apart. */
+const SAME_START_MS = 2500;
+
+export function stillRunning(recorded: readonly Started[]): Running[] {
+  const { stdout, success } = Bun.spawnSync(PS, {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  if (!success) return [];
+  const table = readTable(stdout.toString(), Date.now());
+  const byPid = new Map(table.map((row) => [row.pid, row]));
+  const found = new Map<number, Running>();
+  for (const { pid, started } of recorded) {
+    const row = byPid.get(pid);
+    if (row && Math.abs(row.started - started) < SAME_START_MS)
+      found.set(pid, row);
+  }
+  for (const row of descendants(table, [...found.keys()]))
+    found.set(row.pid, row);
+  return [...found.values()];
+}
+
+export async function descendantsSince(
+  root: number,
+  since: number,
+): Promise<Started[]> {
+  const child = Bun.spawn(PS, {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const [text, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    child.exited,
+  ]);
+  if (code !== 0) return [];
+  const now = Date.now();
+  return descendants(readTable(text, now), [root])
+    .filter(({ started }) => started >= since && started <= now - 2000)
+    .map(({ pid, started }) => ({ pid, started }));
+}
+
+const PS = ["ps", "-A", "-o", "pid=,ppid=,etime=,command="];
+
+function readTable(text: string, now: number): Running[] {
+  const rows: Running[] = [];
+  for (const line of text.split("\n")) {
+    const [, pid, parent, elapsed, command = ""] =
+      /^\s*(\d+)\s+(\d+)\s+(\S+)\s?(.*)$/.exec(line) ?? [];
+    const seconds = elapsed === undefined ? undefined : readElapsed(elapsed);
+    if (seconds === undefined) continue;
+    rows.push({
+      pid: Number(pid),
+      parent: Number(parent),
+      started: now - seconds * 1000,
+      command: command.trim(),
+    });
+  }
+  return rows;
+}
+
+function readElapsed(text: string): number | undefined {
+  const [, days = "0", hours = "0", minutes, seconds] =
+    /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(text) ?? [];
+  if (minutes === undefined || seconds === undefined) return undefined;
+  return (
+    ((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 +
+    Number(seconds)
+  );
+}
+
+function descendants(table: readonly Running[], roots: number[]): Running[] {
+  const children = new Map<number, Running[]>();
+  for (const row of table)
+    children.set(row.parent, [...(children.get(row.parent) ?? []), row]);
+  const found: Running[] = [];
+  const seen = new Set(roots);
+  const visit = (pid: number) => {
+    for (const child of children.get(pid) ?? []) {
+      if (seen.has(child.pid)) continue;
+      seen.add(child.pid);
+      found.push(child);
+      visit(child.pid);
+    }
+  };
+  roots.forEach(visit);
+  return found;
+}

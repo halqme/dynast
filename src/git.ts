@@ -74,6 +74,7 @@ export const git = {
         return recordWorkingTree(top);
       },
       [""],
+      { snapshot: options },
     );
   },
 
@@ -93,6 +94,7 @@ export const git = {
         return changes;
       },
       [exampleChanges(false), exampleChanges(true), exampleChanges()],
+      { changesSince: before, options },
     );
   },
 
@@ -106,12 +108,18 @@ export const git = {
       options.name ?? "Commit",
       () => commitChanges(changes, options),
       [""],
+      { commit: changes, options },
     );
   },
 };
 
-function gitStep<T>(name: string, run: () => Promise<T>, cases: T[]) {
-  return runStep(name, () => showStep(name, run), cases);
+function gitStep<T>(
+  name: string,
+  run: () => Promise<T>,
+  cases: T[],
+  given: Record<string, unknown>,
+) {
+  return runStep(name, () => showStep(name, run), cases, "step", given);
 }
 
 function exampleChanges(mixed?: boolean): GitChanges {
@@ -319,7 +327,7 @@ async function mergeIntoHead(
   return { mode: "000000", id: "0".repeat(head.length) };
 }
 
-function recordWorkingTree(top: string): Promise<string> {
+export function recordWorkingTree(top: string): Promise<string> {
   return withIndex(async (index) => {
     const own = resolve(
       top,
@@ -336,7 +344,9 @@ function recordWorkingTree(top: string): Promise<string> {
   });
 }
 
-async function withIndex<T>(use: (index: string) => Promise<T>): Promise<T> {
+export async function withIndex<T>(
+  use: (index: string) => Promise<T>,
+): Promise<T> {
   const folder = mkdtempSync(join(tmpdir(), "dynast-index-"));
   const clean = () => rmSync(folder, { recursive: true, force: true });
   // Ctrl+C exits without reaching the finally below.
@@ -365,7 +375,7 @@ function revParse(top: string, name: string) {
   return gitLine(top, ["rev-parse", "--verify", name]);
 }
 
-async function changedEntries(top: string, from: string, to: string) {
+export async function changedEntries(top: string, from: string, to: string) {
   const out = await gitText(top, [
     "diff-tree",
     "-r",
@@ -386,7 +396,7 @@ async function changedEntries(top: string, from: string, to: string) {
   return entries;
 }
 
-async function countLines(top: string, from: string, to: string) {
+export async function countLines(top: string, from: string, to: string) {
   const out = await gitText(top, [
     "diff-tree",
     "-r",
@@ -411,7 +421,11 @@ async function countLines(top: string, from: string, to: string) {
 
 type RunOptions = { index?: string; input?: string | Uint8Array };
 
-async function runGit(cwd: string, args: string[], options: RunOptions = {}) {
+export async function runGit(
+  cwd: string,
+  args: string[],
+  options: RunOptions = {},
+) {
   const { index, input } = options;
   const child = Bun.spawn(["git", ...args], {
     cwd,
@@ -433,7 +447,11 @@ async function runGit(cwd: string, args: string[], options: RunOptions = {}) {
   return { ok: code === 0, out, err };
 }
 
-async function gitText(cwd: string, args: string[], options?: RunOptions) {
+export async function gitText(
+  cwd: string,
+  args: string[],
+  options?: RunOptions,
+) {
   const { ok, out, err } = await runGit(cwd, args, options);
   if (!ok) throw new Error(`git ${args.join(" ")} failed: ${err.trim()}`);
   return decode(out);
