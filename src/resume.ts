@@ -8,7 +8,9 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
+  type Conversation,
   decode,
+  type Earlier,
   type Entry,
   type KeptRun,
   type Outcome,
@@ -43,6 +45,8 @@ type OldStep = {
   touchesFiles?: boolean;
   /** Its result may rest on one that a resume made again, so it is of no use, as if cut off. */
   dropped?: true;
+  stopped?: true;
+  session?: Conversation;
 };
 
 type OldRun = {
@@ -300,7 +304,14 @@ function readRun(
         start: entry.seq,
         name: entry.name,
         touchesFiles: entry.kind !== "ask",
+        ...(old?.session && !old.dropped && { session: old.session }),
       });
+    } else if (entry.type === "session") {
+      const step = run.steps.get(entry.step);
+      if (step?.epoch === epoch) {
+        if (entry.session) step.session = entry.session;
+        else delete step.session;
+      }
     } else if (entry.type === "end") {
       const step = run.steps.get(entry.step);
       if (step?.epoch === epoch && step.end === undefined) {
@@ -312,7 +323,11 @@ function readRun(
       for (const key of [entry.stoppedBy ?? []].flat()) {
         const stopped = run.steps.get(key);
         if (stopped)
-          run.steps.set(key, { ...stopped, outcome: { unkept: true } });
+          run.steps.set(key, {
+            ...stopped,
+            outcome: { unkept: true },
+            stopped: true,
+          });
       }
     }
     if ("files" in entry) {
@@ -363,6 +378,7 @@ class Resumption implements Plan {
   private readonly cutoffs = new Map<number, number>();
   private cutAll = false;
   private checked: Promise<void> | undefined;
+  private restored = false;
 
   constructor(
     readonly resumes: string,
@@ -440,13 +456,20 @@ class Resumption implements Plan {
       lines.push(
         `HEAD has moved since the last finished step, from ${short(before.head)} to ${short(now.head)}. Dynast leaves it there.`,
       );
+    const talking = [...this.old.steps.keys()].some(
+      (key) => this.earlier(key) !== undefined,
+    );
     lines.push(
       "  Stop      Change nothing, and end. dynast resume can go on later",
-      "  Go on     Go on with the files as they are",
+      talking
+        ? "  Go on     Go on with the files as they are. An agent that was cut off goes on with its conversation and its half-done work"
+        : "  Go on     Go on with the files as they are",
     );
     if (changed.length > 0)
       lines.push(
-        "  Restore   Put the files back as the last finished step left them, and go on. Staged and ignored files stay",
+        talking
+          ? "  Restore   Put the files back as the last finished step left them, and go on. An agent that was cut off begins again in a new conversation, as its work was taken away. Staged and ignored files stay"
+          : "  Restore   Put the files back as the last finished step left them, and go on. Staged and ignored files stay",
       );
     showProgress(`${lines.join("\n")}\n`);
     const choice = await this.ask(
@@ -468,7 +491,19 @@ class Resumption implements Plan {
       ].join("\n") + "\n",
     );
     await restoreFiles(top, now.tree, before.tree);
+    this.restored = true;
     run.accept({ tree: before.tree, head: now.head });
+  }
+
+  earlier(step: string): Earlier | undefined {
+    const old = this.old.steps.get(step);
+    if (!old?.session || old.dropped) return undefined;
+    if (old.end !== undefined && !old.stopped) return undefined;
+    if (this.restored)
+      return {
+        lost: "Restore took away its unfinished work, which its conversation tells of",
+      };
+    return old.session;
   }
 
   failedAsBefore(name: string, again: boolean): void {

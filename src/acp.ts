@@ -11,8 +11,9 @@ import {
 import { ANSWER_SERVER, isAnswerCall } from "./answer.ts";
 import type { McpServer } from "./index.ts";
 import { trackProcessTree } from "./process.ts";
-import { type StepOutput, stepOutput } from "./progress.ts";
+import { showConversation, type StepOutput, stepOutput } from "./progress.ts";
 import { watchSilence } from "./silence.ts";
+import { stepConversation } from "./step.ts";
 import { question } from "./terminal.ts";
 
 export type SessionEvents = {
@@ -49,12 +50,24 @@ function toAcp(mcp: Record<string, McpServer>): AcpMcpServer[] {
   );
 }
 
+export type EarlierSession = { sessionId: string; agent?: string };
+
+export type GoOn = {
+  from?: EarlierSession;
+  opened?(session: EarlierSession): void;
+};
+
+export type OpenedSession = Session & { wentOn: boolean; why?: string };
+
+class CouldNotGoOn extends Error {}
+
 export async function openSession(
   command: string[],
   events: SessionEvents,
   mcp: Record<string, McpServer> = {},
   cwd = process.cwd(),
-): Promise<Session> {
+  goOn: GoOn = {},
+): Promise<OpenedSession> {
   const child = Bun.spawn(command, {
     stdin: "pipe",
     stdout: "pipe",
@@ -96,9 +109,13 @@ export async function openSession(
   };
 
   let answer = "";
+  // session/load sends the earlier conversation again before it answers. It is neither new nor
+  // the answer. The SDK hands on one message at a time, so what came before the answer is dropped.
+  let replaying = false;
   const titles = new Map<string, string>();
   const app = client({ name: "dynast" })
     .onNotification(methods.client.session.update, ({ params: { update } }) => {
+      if (replaying) return;
       if (
         update.sessionUpdate === "agent_message_chunk" &&
         update.content.type === "text"
@@ -162,8 +179,11 @@ export async function openSession(
     killAgent();
   };
   let sessionId: string;
+  let wentOn = false;
+  let tried = false;
+  let why: string | undefined;
   try {
-    const { agentCapabilities } = await agent.request(
+    const { agentCapabilities, agentInfo } = await agent.request(
       methods.agent.initialize,
       {
         protocolVersion: PROTOCOL_VERSION,
@@ -176,17 +196,59 @@ export async function openSession(
       throw new Error(
         `It does not take MCP servers over HTTP, such as "${overHttp.name}". Give it one with a command instead`,
       );
-    const session = await agent.request(methods.agent.session.new, {
-      cwd,
-      mcpServers,
-    });
-    sessionId = session.sessionId;
+    const self = agentInfo?.name || undefined;
+    const { from } = goOn;
+    if (from) {
+      const method = agentCapabilities?.sessionCapabilities?.resume
+        ? methods.agent.session.resume
+        : agentCapabilities?.loadSession === true
+          ? methods.agent.session.load
+          : undefined;
+      if (method === undefined)
+        why = "the agent cannot go on with a conversation";
+      else if (from.agent !== undefined && self !== from.agent)
+        why = `the agent is now ${self ?? "nameless"}, not ${from.agent}`;
+      else {
+        replaying = true;
+        tried = true;
+        try {
+          await agent.request(method, {
+            sessionId: from.sessionId,
+            cwd,
+            mcpServers,
+          });
+          wentOn = true;
+        } catch (error) {
+          why = `the agent could not go on with it: ${firstLine(reasonOf(error))}`;
+        } finally {
+          replaying = false;
+        }
+      }
+    }
+    if (wentOn && from) sessionId = from.sessionId;
+    else {
+      try {
+        const session = await agent.request(methods.agent.session.new, {
+          cwd,
+          mcpServers,
+        });
+        sessionId = session.sessionId;
+      } catch (error) {
+        if (tried && why !== undefined)
+          throw new CouldNotGoOn(why, { cause: error });
+        throw error;
+      }
+    }
+    goOn.opened?.({ sessionId, ...(self !== undefined && { agent: self }) });
   } catch (error) {
     close();
+    if (error instanceof CouldNotGoOn) throw error;
     throw await explain(error);
   }
 
   return {
+    wentOn,
+    ...(why !== undefined && { why }),
     async prompt(text) {
       answer = "";
       try {
@@ -211,6 +273,10 @@ export async function openSession(
     },
     close,
   };
+}
+
+function firstLine(text: string): string {
+  return text.trim().split("\n")[0] ?? "";
 }
 
 /** The message of an error, with the reason that an agent may put in the data of its error. */
@@ -257,32 +323,55 @@ async function talk(
   output: StepOutput,
   alive: () => void,
 ): Promise<string> {
-  const session = await openSession(
-    command,
-    {
-      alive,
-      prose: (text) => output.prose(text),
-      tool: (id, title) => output.tool(id, title),
-      async permission(title, options, signal) {
-        if (ANSWER_SERVER in mcp && isAnswerCall(title)) {
-          const once = options.find(({ kind }) => kind === "allow_once");
-          if (once) return once.optionId;
-        }
-        output.endProse();
-        const chosen = await question(
-          `Allow? ${title}`,
-          options.map((option) => option.name),
-          "permission",
-          signal,
-        );
-        return options.find((option) => option.name === chosen)?.optionId;
-      },
+  const events: SessionEvents = {
+    alive,
+    prose: (text) => output.prose(text),
+    tool: (id, title) => output.tool(id, title),
+    async permission(title, options, signal) {
+      if (ANSWER_SERVER in mcp && isAnswerCall(title)) {
+        const once = options.find(({ kind }) => kind === "allow_once");
+        if (once) return once.optionId;
+      }
+      output.endProse();
+      const chosen = await question(
+        `Allow? ${title}`,
+        options.map((option) => option.name),
+        "permission",
+        signal,
+      );
+      return options.find((option) => option.name === chosen)?.optionId;
     },
-    mcp,
-    cwd,
-  );
+  };
+  const step = stepConversation();
+  const name = command.join(" ");
+  const earlier = step?.earlier;
+  let from: EarlierSession | undefined;
+  let why: string | undefined;
+  if (earlier === undefined || "lost" in earlier) why = earlier?.lost;
+  else if (earlier.command !== name)
+    why = `its agent is now “${name}”, not “${earlier.command}”`;
+  else from = earlier;
+  if (why !== undefined) step?.record(null);
+  const opened = (session: EarlierSession) =>
+    step?.record({ ...session, command: name });
+  let session: OpenedSession;
   try {
-    const { stopReason, answer } = await session.prompt(request);
+    session = await openSession(command, events, mcp, cwd, { from, opened });
+  } catch (error) {
+    if (!(error instanceof CouldNotGoOn)) throw error;
+    why = error.message;
+    step?.record(null);
+    session = await openSession(command, events, mcp, cwd, { opened });
+  }
+  if (step && earlier !== undefined)
+    showConversation(
+      step.name,
+      session.wentOn ? undefined : (session.why ?? why),
+    );
+  try {
+    const { stopReason, answer } = await session.prompt(
+      session.wentOn ? goOnWith(request) : request,
+    );
     if (stopReason !== "end_turn")
       throw new Error(`${command.join(" ")} stopped early: ${stopReason}`);
     return answer;
@@ -290,4 +379,13 @@ async function talk(
     output.endProse();
     session.close();
   }
+}
+
+function goOnWith(request: string): string {
+  return [
+    "Your work on the request below stopped before you finished it, and this conversation goes on with it now. Some of it may be done, and some half done: look at what is really there before you go on, and do nothing twice.",
+    "Any answer you gave before was lost, also one given through a tool. When the work is done, give your whole answer again, as the request asks.",
+    "The request:",
+    request,
+  ].join("\n\n");
 }

@@ -718,3 +718,208 @@ test("a failure given again while no step ran is named, and runs again once the 
   expect((await dynast(["resume"], "Go on\n")).out).toBe("built\n");
   expect(ran()).toEqual(["build", "build"]);
 });
+
+function keepSessions(can = "resume,load") {
+  const folder = join(root, "sessions");
+  mkdirSync(folder, { recursive: true });
+  env = {
+    ...env,
+    DYNAST_AGENT: stub,
+    STUB_SESSIONS: folder,
+    STUB_CAN: can,
+  };
+  return {
+    done: () =>
+      existsSync(join(folder, "done"))
+        ? readFileSync(join(folder, "done"), "utf8").trim().split("\n")
+        : [],
+    ids: () =>
+      readdirSync(folder)
+        .filter((name) => name.endsWith(".json"))
+        .map((name) => name.slice(0, -".json".length)),
+  };
+}
+
+const oneAgent = (request: string) => `export async function work() {
+  return await agent("Do it", "${request}");
+}`;
+
+test("an agent step that was cut off goes on with its conversation, and does nothing twice", async () => {
+  const agent = keepSessions();
+  project(oneAgent("units a 3 2 die"));
+  expect((await dynast(["run", "work"])).code).not.toBe(0);
+  expect(agent.done()).toEqual(["a1", "a2"]);
+
+  const { out, err, code } = await dynast(["resume"], "Go on\n");
+  const [id] = agent.ids();
+  expect({ out, code }).toEqual({ out: `a done in ${id}\n`, code: 0 });
+  expect(agent.done()).toEqual(["a1", "a2", "a3"]);
+  expect(agent.ids()).toHaveLength(1);
+  expect(err).toContain("↻ Do it · goes on with its conversation");
+  expect(err).toContain("goes on with its conversation and its half-done work");
+  expect(err).toContain("begins again in a new conversation");
+});
+
+test("session/load goes on too, and what it sends again is neither shown nor the answer", async () => {
+  const agent = keepSessions("load");
+  project(oneAgent("units a 3 2 die"));
+  await dynast(["run", "work"]);
+  const { out, err } = await dynast(["resume"], "Go on\n");
+  expect(out).toBe(`a done in ${agent.ids()[0]}\n`);
+  expect(agent.done()).toEqual(["a1", "a2", "a3"]);
+  expect(err).toContain("goes on with its conversation");
+  expect(err).toContain("turn 2 said");
+  expect(err).not.toContain("turn 1 said");
+  expect(err).not.toContain("units a 3 2 die");
+});
+
+test("an agent step that failed and stopped the graph goes on with its conversation", async () => {
+  const agent = keepSessions();
+  project(oneAgent("units a 3 2 fail"));
+  const failed = await dynast(["run", "work"]);
+  expect(failed.code).not.toBe(0);
+  expect(failed.err).toContain("the usage limit was reached");
+  const { out, err } = await dynast(["resume"], "Go on\n");
+  expect(out).toBe(`a done in ${agent.ids()[0]}\n`);
+  expect(agent.done()).toEqual(["a1", "a2", "a3"]);
+  expect(err).toContain("goes on with its conversation");
+});
+
+test("after Restore, an agent step begins again, as its conversation tells of work taken away", async () => {
+  const agent = keepSessions();
+  project(oneAgent("units a 3 2 die"));
+  await dynast(["run", "work"]);
+  const { code, err } = await dynast(["resume"], "Restore\n");
+  expect(code).toBe(0);
+  expect(err).toContain("↻ Do it · begins again: Restore took away");
+  expect(agent.done()).toEqual(["a1", "a2", "a1", "a2", "a3"]);
+  expect(agent.ids()).toHaveLength(2);
+  expect(read("work-a.txt")).toBe("a1\na2\na3\n");
+});
+
+test("an agent step begins again when it cannot go on, and the resume still finishes", async () => {
+  const cases: [string, (agent: ReturnType<typeof keepSessions>) => void][] = [
+    ["its agent is now", () => (env.DYNAST_AGENT = `env ${stub}`)],
+    [
+      "the agent cannot go on with a conversation",
+      () => (env.STUB_CAN = "none"),
+    ],
+    ["the agent is now other, not stub", () => (env.STUB_NAME = "other")],
+    [
+      "the agent could not go on with it: Resource not found",
+      (agent) =>
+        agent
+          .ids()
+          .forEach((id) => rmSync(join(root, "sessions", `${id}.json`))),
+    ],
+  ];
+  for (const [why, change] of cases) {
+    rmSync(join(root, "sessions"), { recursive: true, force: true });
+    const agent = keepSessions();
+    delete env.STUB_NAME;
+    project(oneAgent("units a 2 1 die"));
+    await dynast(["run", "work"]);
+    change(agent);
+    const { out, err, code } = await dynast(["resume"], "Go on\n");
+    expect({ why, code }).toEqual({ why, code: 0 });
+    expect(out).toStartWith("a done in");
+    expect(err).toContain(`↻ Do it · begins again: ${why}`);
+    expect(agent.done()).toEqual(["a1", "a1", "a2"]);
+  }
+});
+
+test("a run recorded before conversations were kept begins its agent step again", async () => {
+  const agent = keepSessions();
+  project(oneAgent("units a 3 2 die"));
+  await dynast(["run", "work"]);
+  const [session] = sessions();
+  const results = join(root, "state", "dynast", dir, session!, "results.jsonl");
+  const lines = readFileSync(results, "utf8").split("\n");
+  writeFileSync(
+    results,
+    lines.filter((line) => !line.includes('"type":"session"')).join("\n"),
+  );
+  const { out, err, code } = await dynast(["resume"], "Go on\n");
+  expect({ code }).toEqual({ code: 0 });
+  expect(out).toStartWith("a done in");
+  expect(err).not.toContain("↻");
+  expect(agent.done()).toEqual(["a1", "a2", "a1", "a2", "a3"]);
+});
+
+test("a resume that was cut off goes on with the same conversation when it is resumed", async () => {
+  const agent = keepSessions();
+  project(oneAgent("units a 5 2,4 die"));
+  await dynast(["run", "work"]);
+  const cut = await dynast(["resume"], "Go on\n");
+  expect(cut.code).not.toBe(0);
+  expect(cut.err).toContain("goes on with its conversation");
+  expect(agent.done()).toEqual(["a1", "a2", "a3", "a4"]);
+  const { out, err } = await dynast(["resume"], "Go on\n");
+  expect(err).toContain("goes on with its conversation");
+  expect(agent.ids()).toHaveLength(1);
+  expect(out).toBe(`a done in ${agent.ids()[0]}\n`);
+  expect(agent.done()).toEqual(["a1", "a2", "a3", "a4", "a5"]);
+});
+
+test("agent steps side by side each go on with their own conversation", async () => {
+  const agent = keepSessions();
+  project(`export async function work() {
+    const answers = await Promise.all([
+      agent("A", "units a 3 2 die"),
+      agent("B", "units b 6"),
+    ]);
+    return answers.map((answer) => answer.split(" ").at(-1)).join(" ");
+  }`);
+  await dynast(["run", "work"]);
+  const { out, err, code } = await dynast(["resume"], "Go on\n");
+  expect(code).toBe(0);
+  expect(err).toContain("↻ A · goes on with its conversation");
+  expect(err).toContain("↻ B · goes on with its conversation");
+  const ids = out.trim().split(" ");
+  expect(new Set(ids).size).toBe(2);
+  expect(agent.ids().sort()).toEqual([...ids].sort());
+  const done = agent.done();
+  expect(done.toSorted()).toEqual([
+    "a1",
+    "a2",
+    "a3",
+    "b1",
+    "b2",
+    "b3",
+    "b4",
+    "b5",
+    "b6",
+  ]);
+});
+
+test("an agent that gave its answer in the fields before it was cut off gives it again", async () => {
+  keepSessions();
+  const submit = JSON.stringify({
+    inputs: [{ summary: "all done" }],
+    die: true,
+  });
+  project(`export async function work() {
+    const { summary } = await agent("Sum up", ${JSON.stringify(`submit ${submit}`)}, {
+      fields: { summary: "What was done" },
+    });
+    return summary;
+  }`);
+  expect((await dynast(["run", "work"])).code).not.toBe(0);
+  const { out, err, code } = await dynast(["resume"]);
+  expect({ out, code }).toEqual({ out: "all done\n", code: 0 });
+  expect(err).toContain("↻ Sum up · goes on with its conversation");
+});
+
+test("an agent step that finished is not asked again, and its conversation stays as it was", async () => {
+  const agent = keepSessions();
+  project(`export async function work() {
+    const answer = await agent("Do it", "units a 2");
+    await step("cut", () => { if (first("cut")) die(); });
+    return answer;
+  }`);
+  await dynast(["run", "work"]);
+  const { out, err } = await dynast(["resume"], "Go on\n");
+  expect(out).toBe(`a done in ${agent.ids()[0]}\n`);
+  expect(err).not.toContain("↻");
+  expect(agent.done()).toEqual(["a1", "a2"]);
+});

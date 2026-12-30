@@ -7,6 +7,14 @@ import {
   RequestError,
 } from "@agentclientprotocol/sdk";
 
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
 type StdioServer = { name: string; command: string; args: string[] };
 
 /** Calls submit_answer with each input in turn, as an MCP client does, and returns the replies. */
@@ -37,38 +45,101 @@ async function submit(inputs: unknown[]) {
   return new Response(child.stdout).text();
 }
 
+const folder = process.env.STUB_SESSIONS;
+const can = (process.env.STUB_CAN ?? "resume,load").split(",");
+type Kept = { told: string[]; said: string[]; done: string[]; answered?: true };
+
 const [script] = process.argv.slice(2);
-const told: string[] = [];
+let sessionId = "s";
+let kept: Kept = { told: [], said: [], done: [] };
+const told = kept.told;
 let servers: unknown;
 let sessionCwd: string;
 let cancelled = Promise.withResolvers<void>();
 
-agent({ name: "stub" })
+const keptFile = (id: string) => join(folder!, `${id}.json`);
+const keep = () =>
+  folder && writeFileSync(keptFile(sessionId), JSON.stringify(kept));
+function goOnWith(params: {
+  sessionId: string;
+  cwd: string;
+  mcpServers?: unknown;
+}) {
+  if (!existsSync(keptFile(params.sessionId)))
+    throw new RequestError(-32002, "Resource not found", {
+      sessionId: params.sessionId,
+    });
+  sessionId = params.sessionId;
+  kept = JSON.parse(readFileSync(keptFile(sessionId), "utf8"));
+  servers = params.mcpServers;
+  sessionCwd = params.cwd;
+}
+
+function firstTime(place: string): boolean {
+  const mark = join(folder!, `reached-${place}`);
+  if (existsSync(mark)) return false;
+  writeFileSync(mark, "");
+  return true;
+}
+
+const connection = agent({ name: "stub" })
   .onRequest(methods.agent.initialize, () => ({
     protocolVersion: PROTOCOL_VERSION,
+    agentInfo: { name: process.env.STUB_NAME ?? "stub", version: "0" },
     agentCapabilities: {
       mcpCapabilities: { http: !process.env.STUB_WITHOUT_HTTP },
+      ...(folder && {
+        loadSession: can.includes("load"),
+        ...(can.includes("resume") && { sessionCapabilities: { resume: {} } }),
+      }),
     },
   }))
   .onRequest(methods.agent.session.new, ({ params }) => {
     servers = params.mcpServers;
     sessionCwd = params.cwd;
-    return { sessionId: "s" };
+    if (folder) {
+      sessionId = `s-${crypto.randomUUID().slice(0, 8)}`;
+      kept = { told: [], said: [], done: [] };
+      keep();
+    }
+    return { sessionId };
+  })
+  .onRequest(methods.agent.session.resume, ({ params }) => {
+    goOnWith(params);
+    return {};
+  })
+  .onRequest(methods.agent.session.load, async ({ params, client }) => {
+    goOnWith(params);
+    const update = (
+      sessionUpdate: "user_message_chunk" | "agent_message_chunk",
+      text: string,
+    ) =>
+      client.notify(methods.client.session.update, {
+        sessionId,
+        update: { sessionUpdate, content: { type: "text", text } },
+      });
+    for (const text of kept.told) await update("user_message_chunk", text);
+    for (const text of kept.said) await update("agent_message_chunk", text);
+    return {};
   })
   .onNotification(methods.agent.session.cancel, () => cancelled.resolve())
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const [first] = params.prompt;
     const text = first?.type === "text" ? first.text : "";
     const [word, name = ""] = (text.split("\n").at(-1) ?? "").split(" ");
-    told.push(text);
-    const say = (text: string) =>
-      client.notify(methods.client.session.update, {
-        sessionId: "s",
+    (folder ? kept.told : told).push(text);
+    keep();
+    const say = (text: string) => {
+      if (folder) kept.said.push(text);
+      keep();
+      return client.notify(methods.client.session.update, {
+        sessionId,
         update: {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text },
         },
       });
+    };
     if (script) {
       const run = Bun.spawn([script, text], { stderr: "inherit" });
       const [out, code] = await Promise.all([
@@ -82,14 +153,33 @@ agent({ name: "stub" })
       await say(out);
       return { stopReason: "end_turn" };
     }
-    if (text.startsWith("submit ")) {
-      const { inputs, title }: { inputs: unknown[]; title?: string } =
-        JSON.parse(text.split("\n")[0]!.slice("submit ".length));
+    if (word === "units")
+      return await work(text, say, (unit) =>
+        client.notify(methods.client.session.update, {
+          sessionId,
+          update: { sessionUpdate: "tool_call", toolCallId: unit, title: unit },
+        }),
+      );
+    const submitLine = text
+      .split("\n")
+      .find((line) => line.startsWith("submit "));
+    if (submitLine) {
+      const {
+        inputs,
+        title,
+        die,
+      }: { inputs: unknown[]; title?: string; die?: boolean } = JSON.parse(
+        submitLine.slice("submit ".length),
+      );
+      if (kept.answered && !/give your whole answer again/i.test(text)) {
+        await say("I gave my answer already.");
+        return { stopReason: "end_turn" };
+      }
       if (title) {
         const { outcome } = await client.request(
           methods.client.session.requestPermission,
           {
-            sessionId: "s",
+            sessionId,
             toolCall: { toolCallId: "t", title },
             options: [
               { optionId: "no", name: "Deny", kind: "reject_once" },
@@ -101,6 +191,9 @@ agent({ name: "stub" })
           return { stopReason: "end_turn" };
       }
       await say(await submit(inputs));
+      if (folder) kept.answered = true;
+      keep();
+      if (die && firstTime("submit")) dieWithDynast();
       return { stopReason: "end_turn" };
     }
     if (word === "refuse") return { stopReason: "refusal" };
@@ -139,7 +232,7 @@ agent({ name: "stub" })
       for (let i = 0; i < 12; i++) {
         await Bun.sleep(250);
         await client.notify(methods.client.session.update, {
-          sessionId: "s",
+          sessionId,
           update: { sessionUpdate: "tool_call_update", toolCallId: "t" },
         });
       }
@@ -154,7 +247,7 @@ agent({ name: "stub" })
     }
     await say("About to use it.");
     await client.notify(methods.client.session.update, {
-      sessionId: "s",
+      sessionId,
       update: {
         sessionUpdate: "tool_call",
         toolCallId: "t",
@@ -170,7 +263,7 @@ agent({ name: "stub" })
       const asked = client.request(
         methods.client.session.requestPermission,
         {
-          sessionId: "s",
+          sessionId,
           toolCall: { toolCallId: "t" },
           options: [
             ...(word === "alwaysonly" ? [] : [once]),
@@ -206,3 +299,40 @@ agent({ name: "stub" })
       Bun.stdin.stream(),
     ),
   );
+
+void connection.closed.then(() => process.exit(0));
+
+function dieWithDynast(): never {
+  process.kill(process.ppid, "SIGKILL");
+  process.exit(0);
+}
+
+async function work(
+  text: string,
+  say: (text: string) => Promise<void>,
+  tool: (unit: string) => Promise<void>,
+) {
+  const [, name, count, stops = "-", how = "die"] = text
+    .split("\n")
+    .at(-1)!
+    .split(" ");
+  await say(`turn ${kept.told.length} said: working`);
+  for (let i = 1; i <= Number(count); i++) {
+    const unit = `${name}${i}`;
+    if (kept.done.includes(unit)) continue;
+    await tool(unit);
+    await Bun.sleep(150);
+    appendFileSync(join(folder!, "done"), `${unit}\n`);
+    appendFileSync(join(sessionCwd, `work-${name}.txt`), `${unit}\n`);
+    kept.done.push(unit);
+    keep();
+    if (stops.split(",").includes(String(i)) && firstTime(unit)) {
+      if (how === "die") dieWithDynast();
+      throw new RequestError(-32603, "Internal error", {
+        details: "the usage limit was reached",
+      });
+    }
+  }
+  await say(`${name} done in ${sessionId}`);
+  return { stopReason: "end_turn" as const };
+}

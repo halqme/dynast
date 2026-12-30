@@ -15,6 +15,14 @@ export type Outcome =
   | { error: { name: string; message: string }; thrown?: string }
   | { unkept: true };
 
+export type Conversation = {
+  sessionId: string;
+  command: string;
+  agent?: string;
+};
+
+export type Earlier = Conversation | { lost: string };
+
 export type Entry = { seq: number } & (
   | {
       type: "graph";
@@ -30,6 +38,7 @@ export type Entry = { seq: number } & (
   | ({ type: "kept"; step: string } & Outcome)
   | ({ type: "end"; step: string; name: string; files: Files } & Outcome)
   | { type: "files"; files: Files }
+  | { type: "session"; step: string; session: Conversation | null }
   | ({ type: "process" } & Started)
   | {
       type: "graph end";
@@ -53,6 +62,7 @@ export type Plan = {
    * named. `again` says whether the graph's error came from that failure, so that it runs again.
    */
   failedAsBefore(name: string, again: boolean): void;
+  earlier(step: string): Earlier | undefined;
 };
 
 let nextPlan: Plan | undefined;
@@ -179,6 +189,14 @@ export class KeptRun {
       "error" in end ? failure(end.error) : kept(end.result);
     const files = await this.snapshot();
     this.write({ type: "end", step, name, ...outcome, files });
+  }
+
+  earlier(step: string): Earlier | undefined {
+    return this.plan?.earlier(step);
+  }
+
+  conversationOpened(step: string, session: Conversation | null): void {
+    this.write({ type: "session", step, session });
   }
 
   accept(files: Files): void {

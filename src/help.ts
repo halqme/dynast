@@ -54,7 +54,8 @@ where <project> is the folder of dynast.config.ts, or else this folder. It holds
                      waits for a person, silences, and changes of refs
   chat.md            The conversation, when there was a chat
   output.log         All output of agents and commands
-  results.jsonl      What each step of a graph returned, and the files after it, for dynast resume
+  results.jsonl      What each step of a graph returned, the files after it, and the session of its
+                     agent, for dynast resume
   dynast.config.ts   A copy, when it differs from the last commit
 The files are recorded as git.snapshot does, so every run stores untracked files in the
 repository's object database. Files that hold secrets belong in .gitignore.
@@ -86,15 +87,24 @@ whose result or failure does not come back exactly as it was (such as an instanc
 subclass of Error, or a Buffer), and, once the graph takes another way, every step after that.
 A step is new to the run when it was added, its name or the source of its function changed, or
 it was given something else, such as another request or other arguments of a graph inside.
-An agent may be another command for its role now.
+An agent may be another command for its role now, and its step then begins again.
+
+An agent or decide step that was cut off, or whose failure stopped the graph, such as at a usage
+limit, goes on with its agent's own ACP conversation: by session/resume, else session/load. It is
+given the request again, told to look at what is really there and do nothing twice, and asked for
+its whole answer again. One line says so: ↻ <step> · goes on with its conversation. When it
+cannot go on, because the agent lost or refuses the session, offers neither method, or the role
+now has another command, one line says why, and the step begins again in a new conversation.
 
 Before the first step that runs, the files are compared with those after the last finished step.
 When they differ, they are listed with their line counts, and you choose:
   Stop      Change nothing, and end. dynast resume can go on later
-  Go on     Go on with the files as they are
+  Go on     Go on with the files as they are. An agent cut off goes on with its conversation
+            and its half-done work
   Restore   Put the files back, and go on. First prints the ID of a Git tree that holds the files
             as they were, and the commands that bring them back. Changes only the working tree:
-            not what is staged, not ignored files, and not HEAD
+            not what is staged, not ignored files, and not HEAD. An agent cut off begins again
+            in a new conversation, as its work was taken away
 When only HEAD has moved, such as by a commit of yours, you choose Stop or Go on. HEAD is never
 moved. Outside Git nothing can be compared, so you are asked Stop or Go on.
 
@@ -115,6 +125,10 @@ Limits:
   A process that leaves the group of its command, such as by setsid or as a daemon does, is not
   found. Commands and agents have no terminal, so one cannot ask for a password through it.
   Outside effects of a step that was cut off, such as a push, are not undone, and may happen twice.
+  Only an ACP agent with session/resume or session/load goes on with its conversation. A Launch
+  of your own that acp did not make, and a decision model, begin again. So does an agent that lost
+  the session, as some do when it was cut off before its first prompt reached them. The agent is
+  asked to check its own half-done work, but nothing makes sure that it does.
   Code between steps runs again, and a graph that ended by its own throw between steps ends there again.
   A failure that a step came after is given again by every resume, also when the graph caught it,
   ran a step, and threw its own error. When no step ran for real, the step is named. To have it

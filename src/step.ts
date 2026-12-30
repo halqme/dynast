@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { KeptRun } from "./keep.ts";
+import { type Conversation, type Earlier, KeptRun } from "./keep.ts";
 import { logEvent } from "./log.ts";
 import { logChangedRefs, toLoggable } from "./ref.ts";
 import { currentRehearsal, GraphMistake, type StepKind } from "./rehearsal.ts";
@@ -17,7 +17,9 @@ type RunRecord = {
   id: number;
   facts: Record<string, unknown>;
   name?: string;
+  kind?: StepKind;
   place?: Place;
+  talked?: true;
 };
 
 const records = new AsyncLocalStorage<RunRecord>();
@@ -36,7 +38,13 @@ export async function runStep<T>(
   const kept = await place?.run.kept(place.key, name);
   if (kept && "error" in kept) throw kept.error;
   if (kept) return kept.result as T;
-  const record: RunRecord = { id: ++lastRunId, facts: {}, name, place };
+  const record: RunRecord = {
+    id: ++lastRunId,
+    facts: {},
+    name,
+    kind,
+    place,
+  };
   const parent = records.getStore()?.id;
   place?.run.stepStarted(place.key, name, kind);
   logChangedRefs("step start", record.id);
@@ -162,6 +170,25 @@ export function noteStep(event: string, facts: Record<string, unknown>): void {
   if (!record) return;
   Object.assign(record.facts, facts);
   logEvent({ event, step: record.id, ...facts });
+}
+
+export type StepConversation = {
+  name: string;
+  earlier: Earlier | undefined;
+  record(session: Conversation | null): void;
+};
+
+export function stepConversation(): StepConversation | undefined {
+  const record = records.getStore();
+  const { place, name, kind } = record ?? {};
+  if (!record || !place || name === undefined || record.talked) return;
+  if (kind !== "agent" && kind !== "decide") return;
+  record.talked = true;
+  return {
+    name,
+    earlier: place.run.earlier(place.key),
+    record: (session) => place.run.conversationOpened(place.key, session),
+  };
 }
 
 export function currentStepId(): number | undefined {

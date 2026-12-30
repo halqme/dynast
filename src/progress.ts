@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { takeLogPath, LogLines, logStep } from "./log.ts";
+import { logEvent, logStep, LogLines, logText, takeLogPath } from "./log.ts";
 import { isNotOk } from "./step.ts";
 import { formatDuration, markdownWriter, oneLine, paint } from "./style.ts";
 import {
@@ -66,6 +66,21 @@ export function keepPlainLines(lines: string[]): void {
   stepOutput().command(text, "plain");
   const step = currentStep.getStore();
   if (step instanceof BriefStep) step.kept += text;
+}
+
+export function showConversation(name: string, beginsAgain?: string): void {
+  const how =
+    beginsAgain === undefined
+      ? "goes on with its conversation"
+      : `begins again: ${beginsAgain}`;
+  const line = `↻ ${oneLine(name, how.length + 5)} · ${how}`;
+  showProgress(`${paint("dim", line)}\n`);
+  logText(line);
+  logEvent(
+    beginsAgain === undefined
+      ? { event: "step goes on", name }
+      : { event: "step begins again", name, reason: beginsAgain },
+  );
 }
 
 export async function showStep<T>(
