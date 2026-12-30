@@ -81,12 +81,15 @@ function killTrees(roots: Iterable<number>): void {
     if (pid && parent)
       children.set(parent, [...(children.get(parent) ?? []), pid]);
   }
+  // macOS answers EPERM, not ESRCH, for a group whose members have all exited
+  // but are not yet reaped. A group has nothing to report once its leader
+  // was signalled, so only a lone process is reported on EPERM.
   const signal = (pid: number) => {
     try {
       process.kill(pid, "SIGTERM");
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
-      if (code !== "ESRCH")
+      if (code !== "ESRCH" && !(pid < 0 && code === "EPERM"))
         showProgress(`Cannot stop process ${pid}: ${code}
 `);
     }
