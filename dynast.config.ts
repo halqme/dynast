@@ -24,26 +24,29 @@ export default async function change(request: string) {
 /** The work is what changed since `before`. Run by itself, it is all uncommitted changes. */
 export async function review(request?: string, before = "HEAD") {
   const done = await git.changesSince(before, { name: "Read the work so far" });
-  if (await isLargeChange(done))
+  const large = await isLargeChange(done);
+  if (large)
     await agent(
       "Clean up the comments",
       `/pstack:no-comments The scope is \`${diff(done)}\`, new files included. Remove or change only comments that this diff adds. Change nothing outside the lines it adds, not even to fix what a comment explains, and rename nothing that existed before. Give every subagent these limits too, and undo any edit that breaks them.${LEAVE_UNCOMMITTED}`,
     );
   await pass();
-  const goal = request
-    ? `\nAlso report anything this request asked for that the work does not do.\n${request}`
-    : "";
+  // A large change is tried before the first question, since its bugs were found by using it.
+  let breakFirst = large;
   while (true) {
     const changes = await git.changesSince(before);
     if (changes.files.length === 0) return "There is no work left to commit";
-    const next = await ask(
-      "The checks pass. What next?",
-      ["Commit", "Review", "Stop"],
-      "Write what to change",
-    );
+    const next = breakFirst
+      ? "Try to break it"
+      : await ask(
+          "The checks pass. What next?",
+          ["Commit", "Try to break it", "Stop"],
+          "Write what to change",
+        );
+    breakFirst = false;
     if (next === "Stop") return;
     if (next === "Commit") return commit(changes);
-    if (next !== "Review") {
+    if (next !== "Try to break it") {
       await agent(
         "Make the requested change",
         `A person looked at the work, \`${diff(changes)}\`, and wants this changed. Do only that.${LEAVE_UNCOMMITTED}\n${next}`,
@@ -53,8 +56,9 @@ export async function review(request?: string, before = "HEAD") {
       continue;
     }
     const findings = await agent(
-      "Review the changes",
-      `Review only \`${diff(changes)}\`, new files included. Other uncommitted changes are a person's unfinished work, so leave them out. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.${goal}`,
+      "Try to break the work",
+      tryToBreak(changes, request),
+      { role: "strong" },
     );
     const fix = await ask(
       "Fix the findings?",
@@ -65,10 +69,24 @@ export async function review(request?: string, before = "HEAD") {
     const wish = fix === "Fix" ? "" : `\nA person says how:\n${fix}`;
     await agent(
       "Fix the findings",
-      `Verify these findings and fix the ones that hold.${LEAVE_UNCOMMITTED}${wish}\n${findings}`,
+      `Make each of these findings happen yourself. Look for the cause behind those that hold, as several may share one, and fix that rather than each symptom. Then do the same again, and see that it no longer happens. Add a test only for behavior that a later change could break without anyone noticing, not one for each finding. Say which findings you did not fix, and why.${LEAVE_UNCOMMITTED}${wish}\n${findings}`,
+      { role: "strong" },
     );
     await pass();
   }
+}
+
+/** Tests passing missed every bug found so far. Using the work, and trying to break it, found them. */
+function tryToBreak(changes: GitChanges, request?: string) {
+  const goal = request
+    ? `\nAlso report anything this request asked for that the work does not do.\n${request}`
+    : "";
+  return [
+    `The work is \`${diff(changes)}\`, new files included, by another agent, and its tests pass. So look for what they miss: use it as a person would, and try to break it. Other uncommitted changes are a person's unfinished work, so leave them out.`,
+    `From ${request ? "the request" : "the work"} and from how the code works, list situations that no test covers, such as other orders and timings, the same thing done again or combined with another, every other way in, and what an earlier failure leaves behind. Then make the most likely ones happen, in throwaway folders outside this repository, and look at what comes out.`,
+    `Report only failures that you saw happen, worst first, each with the commands that show it, what came out, and what ${request ? "the request asks for" : "should have come out"}. Reading code is for choosing what to try, and is no evidence. When nothing fails, say in short what you tried.`,
+    `Work alone, without subagents. Change no file in this repository. Stop every process you start by its ID, never by a name or pattern, and remove your throwaway folders.${goal}`,
+  ].join("\n");
 }
 
 /** `dynast run <graph>` passes no request. */
@@ -121,10 +139,7 @@ function isLargeChange({ files }: GitChanges) {
 
 async function pass() {
   for (let fixes = 0; ; fixes++) {
-    const source = await sh("bun run check");
-    const result = source.ok
-      ? await sh("bun run build && DYNAST_BIN=$PWD/dist/dynast bun test")
-      : source;
+    const result = await checks();
     if (result.ok) return;
     if (fixes === 3) throw new Error("The checks still fail after 3 fixes");
     await agent(
@@ -132,6 +147,22 @@ async function pass() {
       `The checks fail. Fix the cause.${LEAVE_UNCOMMITTED}\n${result.out.slice(-20_000)}`,
     );
   }
+}
+
+/**
+ * The quick checks first, then the tests from the source and with the built program, side by side.
+ * Both stay: the built program once failed alone.
+ */
+async function checks() {
+  const quick = await sh(
+    "bun run lint && bun fmt --check . && bun check --no-script",
+  );
+  if (!quick.ok) return quick;
+  const runs = await Promise.all([
+    sh("bun test"),
+    sh("bun run build && DYNAST_BIN=$PWD/dist/dynast bun test"),
+  ]);
+  return runs.find((run) => !run.ok) ?? { ok: true, out: "" };
 }
 
 async function commit(changes: GitChanges) {
