@@ -14,11 +14,67 @@ export default async function change(request: string) {
   requireRequest(request);
   const start = await step("Which commit is checked out?", head, ["a commit"]);
   const before = await git.snapshot();
-  await agent("Do the work", request + LEAVE_UNCOMMITTED, {
-    role: "strong",
-  });
+  const { brief, questions } = await agent(
+    "Look into the request",
+    lookInto(request),
+    {
+      role: "strong",
+      fields: {
+        brief:
+          "For the agent that does the work: what to reach, what you saw and tried with what came out, the way to take, and how to see in use that it is done",
+        questions:
+          "For the person, in the language of the request: the choices that only they can make, each with its options and your recommendation. Empty when there are none",
+      },
+    },
+  );
+  const settled = await settle(questions);
+  if (settled === undefined) return "Nothing was changed";
+  await agent(
+    "Do the work",
+    `${request}\nAnother agent looked into it first and found this. Depart from it where you see that something in it does not hold:\n${brief}${settled}${LEAVE_UNCOMMITTED}`,
+    { role: "strong" },
+  );
   if (await hasCommitted(start)) await uncommit(start);
-  return review(request, before);
+  // The brief stays out, so that the work is not tried through the same eyes.
+  return review(request + settled, before);
+}
+
+/** Requests prepared outside the graph went well: how things are now seen in use, ways tried, and the person's choices settled. */
+function lookInto(request: string) {
+  return [
+    "A person asked for this in this repository. Another agent will do it after you, and knows only the request and what you write. Do not do it. Find out what that agent would otherwise get wrong.",
+    "- Work out what the person wants to be different when they use it. A way of doing it that they name may be a guess: see whether it holds, and say so when it does not.",
+    "- Look at how it is now by using it, not only by reading: make the trouble happen, or do by hand what they want, in a throwaway folder outside this repository.",
+    "- When there are several ways and trying can settle it, try them in small and go by what came out.",
+    "- A choice that only the person can make, because it depends on what they want and no trial settles it, is a question for them. Ask only what changes the work, with the options and the one you would take. Most requests have none.",
+    "Keep it as short as the request allows: a small, clear request needs a line or two, and no trials. Work alone, without subagents. Change no file in this repository. Stop every process you start by its ID, and remove your throwaway folders.",
+    "",
+    request,
+  ].join("\n");
+}
+
+/**
+ * The questions and the person's answer, for the agents that follow, or undefined when they stop.
+ * A small request has no questions, and goes on without waiting for anyone.
+ */
+async function settle(questions: string) {
+  const asked = await step(
+    "Are there questions for the person?",
+    async () => questions.trim() !== "",
+    [true, false],
+  );
+  if (!asked) return "";
+  const answer = await ask(
+    "Answer the questions above",
+    ["As recommended", "Stop"],
+    "Write your answers",
+  );
+  if (answer === "Stop") return undefined;
+  const given =
+    answer === "As recommended"
+      ? "Take the recommended option for each."
+      : answer;
+  return `\nA person was asked these questions:\n${questions}\nTheir answer, which the work must follow:\n${given}`;
 }
 
 /** The work is what changed since `before`. Run by itself, it is all uncommitted changes. */
