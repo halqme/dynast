@@ -1,4 +1,11 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dlopen, FFIType } from "bun:ffi";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   decode,
@@ -17,6 +24,7 @@ import {
   describeChanges,
   type Files,
   gitTop,
+  missingFiles,
   restoreFiles,
   snapshotFiles,
 } from "./worktree.ts";
@@ -52,6 +60,7 @@ type OldRun = {
    */
   cutBeside: Set<string>;
   epoch: number;
+  chain: string[];
   ended?: { ok: boolean };
 };
 
@@ -60,7 +69,7 @@ export function resume(
   name: string | undefined,
   stop: (reason: string) => never,
 ): { graph: string; args: unknown[] } {
-  const { folder, run } = findRun(project, name);
+  const { folder, run, runs } = findRun(project, name);
   const session = basename(folder);
   const running = stillRunning([run.dynast]);
   if (running.length > 0)
@@ -76,6 +85,7 @@ export function resume(
         `Stop them before resuming it, such as with: kill ${left.map(({ pid }) => pid).join(" ")}`,
       ].join("\n"),
     );
+  holdChain(dirname(folder), session, run, runs);
   if (run.args === null)
     throw new Error(
       `The run ${session} was given arguments that cannot be given again`,
@@ -87,10 +97,12 @@ export function resume(
   return { graph: run.graph, args };
 }
 
+type FoundRun = { folder: string; run: OldRun };
+
 function findRun(
   project: string,
   name: string | undefined,
-): { folder: string; run: OldRun } {
+): FoundRun & { runs: FoundRun[] } {
   const parent = sessionsFolder(project);
   const own = sessionFolder();
   const runs = (existsSync(parent) ? readdirSync(parent) : [])
@@ -99,10 +111,19 @@ function findRun(
     .map((session) => join(parent, session))
     .filter((folder) => folder !== own)
     .map((folder) => ({ folder, run: readRun(folder) }))
-    .filter(
-      (found): found is { folder: string; run: OldRun } =>
-        found.run !== undefined,
-    );
+    .filter((found): found is FoundRun => found.run !== undefined);
+  // A run and every resume of it, also two that went on with the same run, are one family, known
+  // by the run they all go back to. Once one of them ended well, the work of all is done.
+  const rootOf = ({ folder, run }: FoundRun) =>
+    run.chain[0] ?? basename(folder);
+  const resumed = new Set<string>();
+  const finishedBy = new Map<string, string>();
+  for (const found of runs) {
+    for (const earlier of found.run.chain.slice(0, -1)) resumed.add(earlier);
+    // The newest come first, so the one that is left is the first that ended well.
+    if (found.run.ended?.ok)
+      finishedBy.set(rootOf(found), basename(found.folder));
+  }
   const [newest] = runs;
   const found =
     name === undefined
@@ -114,16 +135,69 @@ function findRun(
         ? `There is no run to resume in ${project}`
         : `There is no run named ${name} in ${parent}`,
     );
-  if (found.run.ended?.ok) {
-    const older = runs.find(({ run }) => !run.ended?.ok);
-    const ended = `The run ${basename(found.folder)} ended, so there is nothing to resume`;
+  const session = basename(found.folder);
+  const root = rootOf(found);
+  const by = finishedBy.get(root);
+  if (by !== undefined) {
+    const why =
+      by === session
+        ? `The run ${session} ended`
+        : by === root
+          ? `The run ${root} ended, and ${session} went on with it`
+          : root === session
+            ? `The resume ${by} finished the run ${session}`
+            : `The resume ${by} finished the run ${root}, which ${session} went on with too`;
+    const older = runs.find(
+      (other) =>
+        !resumed.has(basename(other.folder)) && !finishedBy.has(rootOf(other)),
+    );
     throw new Error(
       name === undefined && older
-        ? `${ended}. To go on with an older run, name it: dynast resume ${basename(older.folder)}`
-        : ended,
+        ? `${why}, so there is nothing to resume. To go on with an older run, name it: dynast resume ${basename(older.folder)}`
+        : `${why}, so there is nothing to resume`,
     );
   }
-  return found;
+  return { ...found, runs };
+}
+
+function holdChain(
+  parent: string,
+  session: string,
+  run: OldRun,
+  runs: readonly FoundRun[],
+): void {
+  const [root = session] = run.chain;
+  for (const { folder, run: other } of runs) {
+    if (basename(folder) === session || !other.chain.includes(root)) continue;
+    const [going] = stillRunning([other.dynast]);
+    if (going)
+      throw new Error(
+        `The resume ${basename(folder)} of the same run still goes on, as process ${going.pid}. Let it end, or stop it, before resuming ${session}`,
+      );
+  }
+  const file = openSync(join(parent, root, RESULTS_FILE), "r");
+  if (lockNow(file)) return;
+  closeSync(file);
+  throw new Error(
+    `Another resume of the same run has just started. Let it end, or stop it, before resuming ${session}`,
+  );
+}
+
+/** flock, which Bun has no call for. Without it, only a resume that wrote its record is seen. */
+function lockNow(file: number): boolean {
+  let flock: ((fd: number, operation: number) => number) | undefined;
+  try {
+    const library =
+      process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6";
+    flock = dlopen(library, {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    }).symbols.flock;
+  } catch {
+    return true;
+  }
+  const LOCK_EX = 2;
+  const LOCK_NB = 4;
+  return flock(file, LOCK_EX | LOCK_NB) === 0;
 }
 
 /**
@@ -151,7 +225,13 @@ function readEntries(
   if (at === -1) return undefined;
   const processes = all.flatMap((entry) =>
     entry.type === "process"
-      ? [{ pid: entry.pid, started: entry.started }]
+      ? [
+          {
+            pid: entry.pid,
+            started: entry.started,
+            ...(entry.group && { group: entry.group }),
+          },
+        ]
       : [],
   );
   return {
@@ -192,6 +272,7 @@ function readRun(
     filesAt: base?.filesAt ?? { epoch, seq: head.seq, git: head.git },
     cutBeside: new Set(),
     epoch,
+    chain: [...(base?.chain ?? []), basename(folder)],
   };
   const used = new Set<string>();
   const cuts = new Map<number, number>();
@@ -228,15 +309,11 @@ function readRun(
       }
     } else if (entry.type === "graph end") {
       run.ended = { ok: entry.ok };
-      const stopped =
-        entry.stoppedBy === undefined
-          ? undefined
-          : run.steps.get(entry.stoppedBy);
-      if (stopped && entry.stoppedBy)
-        run.steps.set(entry.stoppedBy, {
-          ...stopped,
-          outcome: { unkept: true },
-        });
+      for (const key of [entry.stoppedBy ?? []].flat()) {
+        const stopped = run.steps.get(key);
+        if (stopped)
+          run.steps.set(key, { ...stopped, outcome: { unkept: true } });
+      }
     }
     if ("files" in entry) {
       run.files = entry.files;
@@ -272,7 +349,11 @@ function readRun(
 
 function outcomeOf(entry: Outcome): Outcome {
   if ("value" in entry) return { value: entry.value };
-  if ("error" in entry) return { error: entry.error };
+  if ("error" in entry)
+    return {
+      error: entry.error,
+      ...(entry.thrown !== undefined && { thrown: entry.thrown }),
+    };
   return { unkept: true };
 }
 
@@ -326,7 +407,7 @@ class Resumption implements Plan {
 
   private async checkFiles(run: KeptRun, name: string): Promise<void> {
     const before = this.old.files;
-    if (before !== null) this.tellCutBeside();
+    this.tellCutBeside();
     const top = await gitTop(this.project);
     const now = top === null ? null : await snapshotFiles(top);
     if (top === null || now === null || before === null) {
@@ -373,11 +454,33 @@ class Resumption implements Plan {
       changed.length > 0 ? ["Stop", "Go on", "Restore"] : ["Stop", "Go on"],
     );
     if (choice === "Go on") return run.accept(now);
+    // git restore leaves an untracked file that is not in the tree, though Restore made it again.
+    const made = await missingFiles(top, now.tree, before.tree);
     showProgress(
-      `The files as they were are kept in Git as tree ${now.tree}. To bring them back:\n  git restore --source=${now.tree} --worktree -- :/\n`,
+      [
+        `The files as they were are kept in Git as tree ${now.tree}. To bring them back:`,
+        `  git -C ${quote(top)} restore --source=${now.tree} --worktree -- :/`,
+        ...(made.length > 0
+          ? [
+              `  rm -f -- ${made.map((path) => quote(join(top, path))).join(" ")}`,
+            ]
+          : []),
+      ].join("\n") + "\n",
     );
     await restoreFiles(top, now.tree, before.tree);
     run.accept({ tree: before.tree, head: now.head });
+  }
+
+  failedAsBefore(name: string, again: boolean): void {
+    const step = `“${oneLine(name, 40)}”`;
+    showProgress(
+      again
+        ? `No step ran for real, and the graph's error came from the kept failure of ${step}, so the next dynast resume runs ${step} again.\n`
+        : [
+            `No step ran for real, and the last kept failure given again was that of ${step}. A step came after it, so the graph went on from it, and every resume gives it again.`,
+            `To have ${step} run again, throw the graph's own error with { cause: error }, the error that ${step} threw. The next dynast resume still gives the failure, and sees where the error came from. The one after runs ${step} again.`,
+          ].join("\n") + "\n",
+    );
   }
 
   private tellCutBeside(): void {
@@ -428,6 +531,10 @@ function showKept(name: string, outcome: Outcome): void {
   showProgress(`${paint("dim", line)}\n`);
   logText(line);
   logEvent({ event: "step kept", name });
+}
+
+function quote(text: string): string {
+  return /^[\w./-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
 }
 
 function short(commit: string | null): string {

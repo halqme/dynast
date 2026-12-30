@@ -20,6 +20,7 @@ export async function streamAndCollect(
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    detached: true,
   });
   running.add(child.pid);
   noteStart?.(child.pid);
@@ -80,7 +81,7 @@ function killTrees(roots: Iterable<number>): void {
     if (pid && parent)
       children.set(parent, [...(children.get(parent) ?? []), pid]);
   }
-  const visit = (pid: number) => {
+  const signal = (pid: number) => {
     try {
       process.kill(pid, "SIGTERM");
     } catch (error) {
@@ -89,7 +90,13 @@ function killTrees(roots: Iterable<number>): void {
         showProgress(`Cannot stop process ${pid}: ${code}
 `);
     }
+  };
+  const visit = (pid: number) => {
+    signal(pid);
     children.get(pid)?.forEach(visit);
   };
-  for (const pid of roots) visit(pid);
+  for (const pid of roots) {
+    visit(pid);
+    signal(-pid);
+  }
 }

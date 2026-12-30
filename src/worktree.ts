@@ -92,6 +92,16 @@ export async function restoreFiles(
   });
 }
 
+export async function missingFiles(
+  top: string,
+  present: string,
+  wanted: string,
+): Promise<string[]> {
+  return [...(await changedEntries(top, wanted, present))]
+    .filter(([, { old, now }]) => now.mode === NONE && old.mode !== SUBMODULE)
+    .map(([path]) => path);
+}
+
 function exists(path: string): boolean {
   try {
     lstatSync(path);

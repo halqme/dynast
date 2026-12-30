@@ -59,6 +59,7 @@ export async function openSession(
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
+    detached: true,
   });
   const killAgent = trackProcessTree(child.pid);
   const name = command.join(" ");

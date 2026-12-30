@@ -2,9 +2,13 @@
  * A process is known by its ID and the time it started, because once it ends, another program
  * can get the same ID.
  */
-export type Started = { pid: number; started: number };
+export type Started = { pid: number; started: number; group?: true };
 
-export type Running = Started & { parent: number; command: string };
+export type Running = Started & {
+  parent: number;
+  pgid: number;
+  command: string;
+};
 
 /** `ps` gives the time since a start in whole seconds, and the clocks are read apart. */
 const SAME_START_MS = 2500;
@@ -19,10 +23,16 @@ export function stillRunning(recorded: readonly Started[]): Running[] {
   const table = readTable(stdout.toString(), Date.now());
   const byPid = new Map(table.map((row) => [row.pid, row]));
   const found = new Map<number, Running>();
-  for (const { pid, started } of recorded) {
+  for (const { pid, started, group } of recorded) {
     const row = byPid.get(pid);
-    if (row && Math.abs(row.started - started) < SAME_START_MS)
-      found.set(pid, row);
+    const same = row && Math.abs(row.started - started) < SAME_START_MS;
+    if (same) found.set(pid, row);
+    // While a group has a member, no process gets its ID. So a process with that ID that started
+    // at another time means the group ended, and one of that ID now is another program's.
+    if (!group || (row && !same)) continue;
+    for (const member of table)
+      if (member.pgid === pid && member.started > started - SAME_START_MS)
+        found.set(member.pid, member);
   }
   for (const row of descendants(table, [...found.keys()]))
     found.set(row.pid, row);
@@ -49,18 +59,19 @@ export async function descendantsSince(
     .map(({ pid, started }) => ({ pid, started }));
 }
 
-const PS = ["ps", "-A", "-o", "pid=,ppid=,etime=,command="];
+const PS = ["ps", "-A", "-o", "pid=,ppid=,pgid=,etime=,command="];
 
 function readTable(text: string, now: number): Running[] {
   const rows: Running[] = [];
   for (const line of text.split("\n")) {
-    const [, pid, parent, elapsed, command = ""] =
-      /^\s*(\d+)\s+(\d+)\s+(\S+)\s?(.*)$/.exec(line) ?? [];
+    const [, pid, parent, pgid, elapsed, command = ""] =
+      /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s?(.*)$/.exec(line) ?? [];
     const seconds = elapsed === undefined ? undefined : readElapsed(elapsed);
     if (seconds === undefined) continue;
     rows.push({
       pid: Number(pid),
       parent: Number(parent),
+      pgid: Number(pgid),
       started: now - seconds * 1000,
       command: command.trim(),
     });

@@ -527,3 +527,194 @@ test("half-done work is told again when the resume was cut off in the same step"
   expect(err).toMatch(/“cut” was cut off while other steps/);
   expect(ran()).toEqual(["cut", "one.txt", "two.txt", "cut", "cut"]);
 });
+
+test("a step that failed inside another step runs again, with the step around it", async () => {
+  project(`export async function work() {
+    await put("a.txt", "a");
+    return step("outer", () => step("inner", () => { ran("try"); if (first("fail")) throw new Error("no network"); return "worked"; }));
+  }`);
+  expect((await dynast(["run", "work"])).code).toBe(1);
+  expect((await dynast(["resume"])).out).toBe("worked\n");
+  expect(ran()).toEqual(["a.txt", "try", "try"]);
+});
+
+test("a failure that the graph turned into one of its own runs again", async () => {
+  project(`export async function work() {
+    const why = await step("caught", () => { ran("caught"); throw new Error("gone on from"); }).catch((error) => error.message);
+    try {
+      return why + " " + await step("build", () => { ran("build"); if (first("build")) throw new Error("no network"); return "built"; });
+    } catch (error) {
+      throw new Error("The build failed: " + (error as Error).message);
+    }
+  }`);
+  const failed = await dynast(["run", "work"]);
+  expect(failed.code).toBe(1);
+  expect(failed.err).toContain("The build failed: no network");
+  expect((await dynast(["resume"])).out).toBe("gone on from built\n");
+  expect(ran()).toEqual(["caught", "build", "build"]);
+});
+
+test("a command that a step left in the background is named after kill -9", async () => {
+  project(`export async function work() {
+    await sh("(sh -c 'echo $$ > " + outside + "/pid; while :; do echo x >> " + outside + "/f; sleep 1; done') >/dev/null 2>&1 &");
+    await step("cut", () => { ran("cut"); if (first("cut")) die(); });
+  }`);
+  await dynast(["run", "work"]);
+  const pid = Number(readFileSync(join(root, "pid"), "utf8"));
+  try {
+    const { err, code } = await dynast(["resume"]);
+    expect(code).toBe(1);
+    expect(err).toContain(String(pid));
+    expect(ran()).toEqual(["cut"]);
+  } finally {
+    process.kill(pid);
+  }
+});
+
+test("a run is not resumed twice at once", async () => {
+  project(`export async function work() {
+    await put("a.txt", "a");
+    await step("cut", async () => {
+      ran("cut");
+      if (first("cut")) die();
+      while (!existsSync(outside + "/go")) await Bun.sleep(20);
+    });
+    return "done";
+  }`);
+  await dynast(["run", "work"]);
+  const [first] = sessions();
+  const resuming = Bun.spawn([...program, "resume"], {
+    cwd: dir,
+    env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  try {
+    while (ran().length < 3) await Bun.sleep(20);
+    const again = await dynast(["resume", first!]);
+    expect(again.code).toBe(1);
+    expect(again.err).toContain(sessions()[1]!);
+    expect(ran()).toEqual(["a.txt", "cut", "cut"]);
+  } finally {
+    writeFileSync(join(root, "go"), "");
+    expect(await new Response(resuming.stdout).text()).toBe("done\n");
+  }
+}, 20_000);
+
+test("a Buffer, an object without a prototype, and a subclass of Error come back as they were", async () => {
+  project(`class Own extends Error { name = "Own"; }
+  export async function work() {
+    const bytes = await step("bytes", () => { ran("bytes"); return Buffer.from("hi"); });
+    const bare = await step("bare", () => { ran("bare"); return Object.assign(Object.create(null), { a: 1 }); });
+    const own = await step("own", () => { ran("own"); throw new Own("mine"); }).catch((error) => error);
+    await step("cut", () => { if (first("cut")) die(); });
+    return [Buffer.isBuffer(bytes), Object.getPrototypeOf(bare) === null, own instanceof Own].join(" ");
+  }`);
+  await dynast(["run", "work"]);
+  expect((await dynast(["resume"])).out).toBe("true true true\n");
+});
+
+test("a run that a resume finished is not offered again", async () => {
+  project(`export async function work() {
+    await put("a.txt", "a");
+    await step("cut", () => { if (first("cut")) die(); });
+    return "finished";
+  }`);
+  await dynast(["run", "work"]);
+  const [cut] = sessions();
+  expect((await dynast(["resume"])).out).toBe("finished\n");
+  const next = await dynast(["resume"]);
+  expect(next.code).toBe(1);
+  expect(next.err).not.toContain(`dynast resume ${cut}`);
+  const named = await dynast(["resume", cut!]);
+  expect(named.code).toBe(1);
+  expect(ran()).toEqual(["a.txt"]);
+});
+
+test("the printed command brings back the files as they were before Restore", async () => {
+  project(partial);
+  await dynast(["run", "work"]);
+  rmSync(join(dir, "a.txt"));
+  const { err } = await dynast(["resume"], "Restore\n");
+  expect(read("a.txt")).toBe("a");
+  const at = err
+    .split("\n")
+    .findIndex((line) => line.includes("bring them back"));
+  const after = err.split("\n").slice(at + 1);
+  const lines = after.slice(
+    0,
+    after.findIndex((line) => !line.startsWith("  ")),
+  );
+  expect(lines.length).toBeGreaterThan(0);
+  for (const line of lines)
+    expect(Bun.spawnSync(["sh", "-c", line], { cwd: dir, env }).success).toBe(
+      true,
+    );
+  expect(existsSync(join(dir, "a.txt"))).toBe(false);
+  expect(read("half.txt")).toBe("half");
+});
+
+test("a graph inside a graph, given something else, runs its steps again", async () => {
+  project(`const part = graph("Part", async (n: number) => step("count", () => { ran("count" + n); return n; }));
+  export async function work() {
+    const got = await part(existsSync(outside + "/two") ? 2 : 1);
+    await step("cut", () => { if (first("cut")) die(); });
+    return "got " + got;
+  }`);
+  await dynast(["run", "work"]);
+  writeFileSync(join(root, "two"), "");
+  expect((await dynast(["resume"])).out).toBe("got 2\n");
+  expect(ran()).toEqual(["count1", "count2"]);
+});
+
+test("outside Git, half-done work that a finished step's record may hold is told", async () => {
+  project(besideCut, { inGit: false });
+  await dynast(["run", "work"]);
+  const { err } = await dynast(["resume"], "Go on\n");
+  expect(err).toMatch(/“cut” was cut off while other steps/);
+});
+
+test("once a resume finished the run, another resume of that run is not resumed or offered", async () => {
+  project(`export async function work() {
+    await put("a.txt", "a");
+    await step("cut", () => { ran("cut"); if (!existsSync(outside + "/go")) die(); });
+    return "finished";
+  }`);
+  await dynast(["run", "work"]);
+  const [cut] = sessions();
+  await dynast(["resume"]);
+  writeFileSync(join(root, "go"), "");
+  expect((await dynast(["resume", cut!], "Go on\n")).out).toBe("finished\n");
+  const [, sibling, finisher] = sessions();
+  const next = await dynast(["resume"]);
+  expect(next.code).toBe(1);
+  expect(next.err).not.toContain(`dynast resume ${sibling}`);
+  const named = await dynast(["resume", sibling!]);
+  expect(named.code).toBe(1);
+  expect(named.err).toContain(finisher!);
+  expect(ran()).toEqual(["a.txt", "cut", "cut", "cut"]);
+});
+
+test("a failure given again while no step ran is named, and runs again once the graph's error has it as cause", async () => {
+  const work = (cause: string) => `export async function work() {
+    try {
+      return await step("build", () => { ran("build"); if (!existsSync(outside + "/fixed")) throw new Error("no network"); return "built"; });
+    } catch (error) {
+      await step("note", () => {});
+      throw new Error("The build failed"${cause});
+    }
+  }`;
+  project(work(""));
+  await dynast(["run", "work"]);
+  writeFileSync(join(root, "fixed"), "");
+  const again = await dynast(["resume"]);
+  expect(again.code).toBe(1);
+  expect(again.err).toContain("{ cause: error }");
+  expect(again.err).toContain("“build”");
+  project(work(", { cause: error }"));
+  const marked = await dynast(["resume"], "Go on\n");
+  expect(marked.err).toContain("the next dynast resume runs “build” again");
+  expect((await dynast(["resume"], "Go on\n")).out).toBe("built\n");
+  expect(ran()).toEqual(["build", "build"]);
+});

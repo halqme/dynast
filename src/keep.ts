@@ -12,7 +12,7 @@ export const RESULTS_FILE = "results.jsonl";
 
 export type Outcome =
   | { value: string }
-  | { error: { name: string; message: string } }
+  | { error: { name: string; message: string }; thrown?: string }
   | { unkept: true };
 
 export type Entry = { seq: number } & (
@@ -31,7 +31,11 @@ export type Entry = { seq: number } & (
   | ({ type: "end"; step: string; name: string; files: Files } & Outcome)
   | { type: "files"; files: Files }
   | ({ type: "process" } & Started)
-  | { type: "graph end"; ok: boolean; stoppedBy?: string }
+  | {
+      type: "graph end";
+      ok: boolean;
+      stoppedBy?: string | string[];
+    }
 );
 
 type NewEntry = Entry extends infer E
@@ -44,12 +48,19 @@ export type Plan = {
   readonly resumes: string;
   readonly files: Files;
   use(run: KeptRun, step: string, name: string): Promise<Outcome | undefined>;
+  /**
+   * The graph failed while no step ran for real, after it was given the kept failure of the step
+   * named. `again` says whether the graph's error came from that failure, so that it runs again.
+   */
+  failedAsBefore(name: string, again: boolean): void;
 };
 
 let nextPlan: Plan | undefined;
 let current: KeptRun | undefined;
 
-onProcessStart((pid) => current?.noteProcess({ pid, started: Date.now() }));
+onProcessStart((pid) =>
+  current?.noteProcess({ pid, started: Date.now(), group: true }),
+);
 
 export function resumeWith(plan: Plan): void {
   nextPlan = plan;
@@ -58,7 +69,10 @@ export function resumeWith(plan: Plan): void {
 export class KeptRun {
   private seq = 0;
   private readonly seen = new Map<string, number>();
-  private readonly failures = new WeakMap<object, string>();
+  private readonly failures = new WeakMap<object, string[]>();
+  private failedLast: string[] = [];
+  private ranAny = false;
+  private givenAgain: { step: string; name: string } | undefined;
   private readonly processes = new Set<number>();
   private readonly sampling: ReturnType<typeof setInterval> | undefined;
 
@@ -128,14 +142,22 @@ export class KeptRun {
     const outcome = await this.plan?.use(this, step, name);
     if (outcome === undefined || "unkept" in outcome) return undefined;
     this.write({ type: "kept", step, ...outcome });
+    this.failedLast = [];
     if ("value" in outcome) return { result: decode(outcome.value) };
-    const error = new Error(outcome.error.message);
-    error.name = outcome.error.name;
-    this.failures.set(error, step);
-    return { error };
+    this.failedLast.push(step);
+    this.givenAgain = { step, name };
+    let error: unknown;
+    if (outcome.thrown === undefined) {
+      error = new Error(outcome.error.message);
+      (error as Error).name = outcome.error.name;
+    } else error = decode(outcome.thrown);
+    if (isObject(error)) this.failures.set(error, [step]);
+    return { error: error as Error };
   }
 
   stepStarted(step: string, name: string, kind: StepKind): void {
+    this.failedLast = [];
+    this.ranAny = true;
     this.write({ type: "start", step, name, kind });
   }
 
@@ -144,8 +166,14 @@ export class KeptRun {
     name: string,
     end: { result: unknown } | { error: unknown },
   ): Promise<void> {
-    if ("error" in end && isObject(end.error))
-      this.failures.set(end.error, step);
+    if ("error" in end) {
+      this.failedLast.push(step);
+      if (isObject(end.error))
+        this.failures.set(end.error, [
+          ...(this.failures.get(end.error) ?? []),
+          step,
+        ]);
+    }
     if (this.file === undefined) return;
     const outcome: Outcome =
       "error" in end ? failure(end.error) : kept(end.result);
@@ -165,13 +193,32 @@ export class KeptRun {
   }
 
   graphEnded(ok: boolean, error?: unknown): void {
-    let stoppedBy: string | undefined;
-    for (let cause = error, depth = 0; isObject(cause) && depth < 20; depth++) {
-      stoppedBy = this.failures.get(cause);
-      if (stoppedBy) break;
-      cause = (cause as { cause?: unknown }).cause;
+    const stoppedBy = new Set<string>();
+    if (!ok) {
+      for (
+        let cause = error, depth = 0;
+        isObject(cause) && depth < 20;
+        depth++
+      ) {
+        const steps = this.failures.get(cause);
+        if (steps) {
+          steps.forEach((step) => stoppedBy.add(step));
+          break;
+        }
+        cause = (cause as { cause?: unknown }).cause;
+      }
+      this.failedLast.forEach((step) => stoppedBy.add(step));
+      if (!this.ranAny && this.givenAgain)
+        this.plan?.failedAsBefore(
+          this.givenAgain.name,
+          stoppedBy.has(this.givenAgain.step),
+        );
     }
-    this.write({ type: "graph end", ok, ...(stoppedBy && { stoppedBy }) });
+    this.write({
+      type: "graph end",
+      ok,
+      ...(stoppedBy.size > 0 && { stoppedBy: [...stoppedBy] }),
+    });
     clearInterval(this.sampling);
     if (this.file !== undefined) closeSync(this.file);
     this.file = undefined;
@@ -206,7 +253,12 @@ export class KeptRun {
 export function encode(value: unknown): string | undefined {
   try {
     const bytes = serialize(value, { binaryType: "nodebuffer" });
-    if (!Bun.deepEquals(deserialize(bytes), value, true)) return undefined;
+    const back = deserialize(bytes);
+    if (
+      !Bun.deepEquals(back, value, true) ||
+      !sameKinds(back, value, new Map())
+    )
+      return undefined;
     return Buffer.from(bytes).toString("base64");
   } catch {
     return undefined;
@@ -217,15 +269,42 @@ export function decode(text: string): unknown {
   return deserialize(Buffer.from(text, "base64"));
 }
 
+/** `Bun.deepEquals` passes a Uint8Array for a Buffer, and an object with a prototype for one without. */
+function sameKinds(
+  back: unknown,
+  value: unknown,
+  seen: Map<object, unknown>,
+): boolean {
+  if (!isObject(value) || !isObject(back)) return true;
+  if (Object.getPrototypeOf(back) !== Object.getPrototypeOf(value))
+    return false;
+  if (seen.has(value)) return seen.get(value) === back;
+  seen.set(value, back);
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
+  const own = (from: object, key: PropertyKey) =>
+    Object.getOwnPropertyDescriptor(from, key)?.value;
+  if (value instanceof Map || value instanceof Set) {
+    const items = (each: Map<unknown, unknown> | Set<unknown>) =>
+      each instanceof Map ? [...each].flat() : [...each];
+    const [ours, theirs] = [items(value), items(back as typeof value)];
+    return ours.every((each, at) => sameKinds(theirs[at], each, seen));
+  }
+  return Reflect.ownKeys(value).every((key) =>
+    sameKinds(own(back, key), own(value, key), seen),
+  );
+}
+
 function kept(result: unknown): Outcome {
   const value = encode(result);
   return value === undefined ? { unkept: true } : { value };
 }
 
 function failure(error: unknown): Outcome {
+  const thrown = encode(error);
+  if (thrown === undefined) return { unkept: true };
   return error instanceof Error
-    ? { error: { name: error.name, message: error.message } }
-    : { error: { name: "Error", message: String(error) } };
+    ? { error: { name: error.name, message: error.message }, thrown }
+    : { error: { name: "Error", message: String(error) }, thrown };
 }
 
 function isObject(value: unknown): value is object {

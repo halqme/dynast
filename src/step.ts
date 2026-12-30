@@ -109,7 +109,7 @@ export async function runAndLogGraph<T>(
 ): Promise<T> {
   const outer = records.getStore();
   const place = outer
-    ? placeIn(outer.place, "graph", name, undefined)
+    ? placeIn(outer.place, "graph", name, args)
     : { run: await KeptRun.start(name, args), key: "" };
   const record: RunRecord = { id: ++lastRunId, facts: {}, place };
   const parent = outer?.id;

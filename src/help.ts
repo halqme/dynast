@@ -79,11 +79,13 @@ dynast resume <session>    Go on with another, named by its session folder
 For a run that was cut off: a crash, Ctrl+C, a closed terminal, or a step that failed.
 Runs the same graph again from its start, with the same arguments, but each step that had finished
 gives its kept result instead of running. Each shows one line: ↺ <step> · result kept.
-A failure that the graph went on from is given again, as an error with the same name and message.
-These run for real: the step that was cut off, the failure that stopped the graph, a step whose
-result does not come back exactly as it was (such as an instance of a class), and, once the graph
-takes another way, every step after that. A step is new to the run when it was added, its name
-or the source of its function changed, or it was given something else, such as another request.
+A failure that the graph went on from, with later steps after it, is thrown again as it was.
+These run for real: the step that was cut off, the failures that stopped the graph (each that no
+step came after, also inside another step or thrown again by the graph as its own error), a step
+whose result or failure does not come back exactly as it was (such as an instance of a class, a
+subclass of Error, or a Buffer), and, once the graph takes another way, every step after that.
+A step is new to the run when it was added, its name or the source of its function changed, or
+it was given something else, such as another request or other arguments of a graph inside.
 An agent may be another command for its role now.
 
 Before the first step that runs, the files are compared with those after the last finished step.
@@ -91,14 +93,17 @@ When they differ, they are listed with their line counts, and you choose:
   Stop      Change nothing, and end. dynast resume can go on later
   Go on     Go on with the files as they are
   Restore   Put the files back, and go on. First prints the ID of a Git tree that holds the files
-            as they were, and the command that brings them back. Changes only the working tree:
+            as they were, and the commands that bring them back. Changes only the working tree:
             not what is staged, not ignored files, and not HEAD
 When only HEAD has moved, such as by a commit of yours, you choose Stop or Go on. HEAD is never
 moved. Outside Git nothing can be compared, so you are asked Stop or Go on.
 
-It refuses while the run still goes on, and while a process that the run started, or one that
-such a process started, still runs, and names it. After kill -9 they keep running and writing.
-A resume is a session of its own, and can itself be cut off and resumed.
+It refuses while the run still goes on, or another resume of it, and while a process that the run
+started, one that such a process started, or one still in the process group of a command or agent
+(such as a command left in the background), still runs, and names it. After kill -9 they keep
+running and writing. A resume is a session of its own, and can itself be cut off and resumed.
+Once a run or any resume of it ended well, none of them is resumed again, and the one that
+finished it is named.
 Takes --verbose and --quiet before the session.
 
 Limits:
@@ -107,8 +112,14 @@ Limits:
   A step cut off while parallel steps finished may have left unfinished work in the files recorded
   after them. It cannot be told apart, so Restore cannot take it out, and Dynast names the step.
   Give steps that write in parallel a git worktree each, through cwd.
+  A process that leaves the group of its command, such as by setsid or as a daemon does, is not
+  found. Commands and agents have no terminal, so one cannot ask for a password through it.
   Outside effects of a step that was cut off, such as a push, are not undone, and may happen twice.
   Code between steps runs again, and a graph that ended by its own throw between steps ends there again.
+  A failure that a step came after is given again by every resume, also when the graph caught it,
+  ran a step, and threw its own error. When no step ran for real, the step is named. To have it
+  run again, throw the graph's own error with { cause: error }. For a run recorded before that,
+  the next resume still gives the failure, and the one after runs the step.
   Ignored files are not compared or restored.
   A step is known by the source of its function, not by the values that it reads from around it.
 Exit code: as for run, and 1 when you choose Stop or nobody can answer.`;
