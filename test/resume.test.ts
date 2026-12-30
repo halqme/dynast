@@ -797,36 +797,29 @@ test("after Restore, an agent step begins again, as its conversation tells of wo
   expect(read("work-a.txt")).toBe("a1\na2\na3\n");
 });
 
-test("an agent step begins again when it cannot go on, and the resume still finishes", async () => {
-  const cases: [string, (agent: ReturnType<typeof keepSessions>) => void][] = [
-    ["its agent is now", () => (env.DYNAST_AGENT = `env ${stub}`)],
-    [
-      "the agent cannot go on with a conversation",
-      () => (env.STUB_CAN = "none"),
-    ],
-    ["the agent is now other, not stub", () => (env.STUB_NAME = "other")],
-    [
-      "the agent could not go on with it: Resource not found",
-      (agent) =>
-        agent
-          .ids()
-          .forEach((id) => rmSync(join(root, "sessions", `${id}.json`))),
-    ],
-  ];
-  for (const [why, change] of cases) {
-    rmSync(join(root, "sessions"), { recursive: true, force: true });
+test.each<[string, (agent: ReturnType<typeof keepSessions>) => void]>([
+  ["its agent is now", () => (env.DYNAST_AGENT = `env ${stub}`)],
+  ["the agent cannot go on with a conversation", () => (env.STUB_CAN = "none")],
+  ["the agent is now other, not stub", () => (env.STUB_NAME = "other")],
+  [
+    "the agent could not go on with it: Resource not found",
+    (agent) =>
+      agent.ids().forEach((id) => rmSync(join(root, "sessions", `${id}.json`))),
+  ],
+])(
+  "an agent step begins again when %s, and the resume still finishes",
+  async (why, change) => {
     const agent = keepSessions();
-    delete env.STUB_NAME;
     project(oneAgent("units a 2 1 die"));
     await dynast(["run", "work"]);
     change(agent);
     const { out, err, code } = await dynast(["resume"], "Go on\n");
-    expect({ why, code }).toEqual({ why, code: 0 });
+    expect({ code }).toEqual({ code: 0 });
     expect(out).toStartWith("a done in");
     expect(err).toContain(`↻ Do it · begins again: ${why}`);
     expect(agent.done()).toEqual(["a1", "a1", "a2"]);
-  }
-});
+  },
+);
 
 test("a run recorded before conversations were kept begins its agent step again", async () => {
   const agent = keepSessions();
