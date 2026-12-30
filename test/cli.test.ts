@@ -726,6 +726,18 @@ test.each([[[]], [["help"]], [["--help"]]])(
   },
 );
 
+test("a program of its own, such as a test of a graph, can import dynast", async () => {
+  const entry = join(import.meta.dir, "../src/index.ts");
+  const { stderr, exitCode } =
+    await Bun.$`${process.execPath} -e ${`await import(${JSON.stringify(entry)})`}`
+      .quiet()
+      .nothrow();
+  expect({ err: stderr.toString(), exitCode }).toEqual({
+    err: "",
+    exitCode: 0,
+  });
+});
+
 test("an unknown command prints the overview and exits 1", async () => {
   const { out, err, code } = await dynast(["frobnicate"]);
   expect({ out, code }).toEqual({ out: "", code: 1 });

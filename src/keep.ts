@@ -58,10 +58,6 @@ export type Plan = {
 let nextPlan: Plan | undefined;
 let current: KeptRun | undefined;
 
-onProcessStart((pid) =>
-  current?.noteProcess({ pid, started: Date.now(), group: true }),
-);
-
 export function resumeWith(plan: Plan): void {
   nextPlan = plan;
 }
@@ -119,6 +115,10 @@ export class KeptRun {
       files: run.files,
     });
     current = run;
+    // Not when this module loads: its imports lead back to process.ts, which may not be ready then.
+    onProcessStart((pid) =>
+      current?.noteProcess({ pid, started: Date.now(), group: true }),
+    );
     return run;
   }
 
