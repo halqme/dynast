@@ -1,4 +1,4 @@
-import { agent, ask, sh, step } from "dynast";
+import { agent, ask, git, type GitChanges, sh, step } from "dynast";
 
 export const agents = {
   default: "env ANTHROPIC_MODEL=sonnet claude-agent-acp",
@@ -12,34 +12,41 @@ const LEAVE_UNCOMMITTED =
 
 export default async function change(request: string) {
   requireRequest(request);
-  const start = await head();
+  const start = await step("Which commit is checked out?", head, ["a commit"]);
+  const before = await git.snapshot();
   await agent("Do the work", request + LEAVE_UNCOMMITTED, {
     role: "strong",
   });
-  return review(request, start);
+  if (await hasCommitted(start)) await uncommit(start);
+  return review(request, before);
 }
 
-export async function review(request?: string, start?: string) {
-  if (start !== undefined && (await head()) !== start) await uncommit(start);
-  if (await isLargeChange())
-    await agent("Clean up the comments", "/pstack:no-comments");
+/** The work is what changed since `before`. Run by itself, it is all uncommitted changes. */
+export async function review(request?: string, before = "HEAD") {
+  const done = await git.changesSince(before, { name: "Read the work so far" });
+  if (await isLargeChange(done))
+    await agent(
+      "Clean up the comments",
+      `/pstack:no-comments The scope is \`${diff(done)}\`, new files included. Remove or change only comments that this diff adds. Change nothing outside the lines it adds, not even to fix what a comment explains, and rename nothing that existed before. Give every subagent these limits too, and undo any edit that breaks them.${LEAVE_UNCOMMITTED}`,
+    );
   await pass();
   const goal = request
-    ? `\nAlso report anything this request asked for that the changes do not do.\n${request}`
+    ? `\nAlso report anything this request asked for that the work does not do.\n${request}`
     : "";
   while (true) {
-    if (!(await hasChanges())) return "There are no uncommitted changes left";
+    const changes = await git.changesSince(before);
+    if (changes.files.length === 0) return "There is no work left to commit";
     const next = await ask(
       "The checks pass. What next?",
       ["Commit", "Review", "Stop"],
       "Write what to change",
     );
     if (next === "Stop") return;
-    if (next === "Commit") return commit();
+    if (next === "Commit") return commit(changes);
     if (next !== "Review") {
       await agent(
         "Make the requested change",
-        `A person looked at the uncommitted changes and wants this changed. Do only that.${LEAVE_UNCOMMITTED}\n${next}`,
+        `A person looked at the work, \`${diff(changes)}\`, and wants this changed. Do only that.${LEAVE_UNCOMMITTED}\n${next}`,
         { role: "strong" },
       );
       await pass();
@@ -47,7 +54,7 @@ export async function review(request?: string, start?: string) {
     }
     const findings = await agent(
       "Review the changes",
-      `Read the uncommitted changes, including new files. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.${goal}`,
+      `Review only \`${diff(changes)}\`, new files included. Other uncommitted changes are a person's unfinished work, so leave them out. Report only bugs and needless complexity, each with its evidence. Work alone, without subagents. Do not change files.${goal}`,
     );
     const fix = await ask(
       "Fix the findings?",
@@ -69,12 +76,20 @@ function requireRequest(request: string | undefined) {
   if (!request?.trim()) throw new Error("Give a request after the graph name");
 }
 
-function head() {
-  return step(
-    "Which commit is checked out?",
-    async () => (await Bun.$`git rev-parse HEAD`.text()).trim(),
-    ["a commit", "a newer commit"],
-  );
+/** Shows the work without what a person had left unfinished. */
+function diff({ from, to }: GitChanges) {
+  return `git diff ${from} ${to}`;
+}
+
+async function head() {
+  return (await Bun.$`git rev-parse HEAD`.text()).trim();
+}
+
+function hasCommitted(start: string) {
+  return step("Did the agent commit?", async () => (await head()) !== start, [
+    true,
+    false,
+  ]);
 }
 
 /** An agent committed anyway. Its work goes back to uncommitted changes, for a person to judge. */
@@ -91,25 +106,13 @@ async function uncommit(start: string) {
   });
 }
 
-function hasChanges() {
-  return step(
-    "Are there uncommitted changes?",
-    async () => (await Bun.$`git status --porcelain`.text()).trim() !== "",
-    [true, false],
-  );
-}
-
-function isLargeChange() {
+function isLargeChange({ files }: GitChanges) {
   return step(
     "Is this a large change?",
     async () => {
-      const edits = await Bun.$`git diff HEAD --numstat -- src test`.text();
-      const created =
-        await Bun.$`git ls-files --others --exclude-standard -z -- src test`.text();
       let added = 0;
-      for (const line of edits.split("\n")) added += Number.parseInt(line) || 0;
-      for (const path of created.split("\0").filter(Boolean))
-        added += (await Bun.file(path).text()).split("\n").length;
+      for (const file of files)
+        if (/^(src|test)\//.test(file.path)) added += file.added ?? 0;
       return added >= 200;
     },
     [true, false],
@@ -131,10 +134,20 @@ async function pass() {
   }
 }
 
-async function commit() {
+async function commit(changes: GitChanges) {
+  const whole = changes.files.some((file) => file.mixed);
+  if (
+    whole &&
+    (await ask(
+      "Some files are mixed with uncommitted lines. Commit them whole, with those lines?",
+      ["Stop", "Commit whole"],
+    )) === "Stop"
+  )
+    return "Nothing was committed";
+  const paths = changes.files.map((file) => file.path).join("\n");
   const { title, details } = await agent(
     "Write the commit message",
-    `Read git log and git diff HEAD, and write one commit message for all uncommitted changes, including new files. Do not commit.`,
+    `Read git log and \`${diff(changes)}\`, and write one commit message for what this diff changes in the files below. Its other files are already committed, and other uncommitted changes are not part of the commit, so leave both out. Do not commit.\n${paths}`,
     {
       role: "fast",
       fields: {
@@ -144,8 +157,5 @@ async function commit() {
       },
     },
   );
-  return step("Commit", async () => {
-    await Bun.$`git add -A`;
-    await Bun.$`git -c commit.gpgSign=false commit --no-gpg-sign -m ${title} -m ${details}`;
-  });
+  await git.commit(changes, { title, details, whole, sign: false });
 }
