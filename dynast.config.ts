@@ -83,26 +83,20 @@ async function settle(questions: string) {
 /** The work is what changed since `before`. Run by itself, it is all uncommitted changes. */
 export async function review(request?: string, before = "HEAD") {
   const done = await git.changesSince(before, { name: "Read the work so far" });
-  const large = await isLargeChange(done);
-  if (large)
+  if (await isLargeChange(done))
     await agent(
       "Clean up the comments",
       `/pstack:no-comments The scope is \`${diff(done)}\`, new files included. Remove or change only comments that this diff adds. Change nothing outside the lines it adds, not even to fix what a comment explains, and rename nothing that existed before. Give every subagent these limits too, and undo any edit that breaks them.${LEAVE_UNCOMMITTED}`,
     );
   await pass();
-  // A large change is tried before the first question, since its bugs were found by using it.
-  let breakFirst = large;
   while (true) {
     const changes = await git.changesSince(before);
     if (changes.files.length === 0) return "There is no work left to commit";
-    const next = breakFirst
-      ? "Try to break it"
-      : await ask(
-          "The checks pass. What next?",
-          ["Commit", "Try to break it", "Stop"],
-          "Write what to change",
-        );
-    breakFirst = false;
+    const next = await ask(
+      "The checks pass. What next?",
+      ["Commit", "Try to break it", "Stop"],
+      "Write what to change",
+    );
     if (next === "Stop") return;
     if (next === "Commit") return commit(changes);
     if (next !== "Try to break it") {
