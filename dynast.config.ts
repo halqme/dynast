@@ -1,9 +1,12 @@
 import { agent, ask, git, type GitChanges, sh, step } from "dynast";
 
+// The person's claude.ai connectors cost each agent thousands of tokens. Only "strong" keeps them,
+// since it reads the person's rules in Linear.
 export const agents = {
-  default: "env ANTHROPIC_MODEL=sonnet claude-agent-acp",
+  default:
+    "env ANTHROPIC_MODEL=sonnet ENABLE_CLAUDEAI_MCP_SERVERS=false claude-agent-acp",
   strong: "env ANTHROPIC_MODEL=opus claude-agent-acp",
-  fast: "env ANTHROPIC_MODEL=haiku claude-agent-acp",
+  fast: "env ANTHROPIC_MODEL=haiku ENABLE_CLAUDEAI_MCP_SERVERS=false claude-agent-acp",
 };
 
 // A person decides what to commit, so agents leave their work uncommitted.
