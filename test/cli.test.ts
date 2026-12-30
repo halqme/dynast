@@ -789,6 +789,24 @@ test("in a terminal, only the answer of an agent stays, and a question leaves no
   );
 });
 
+test("in a terminal, the files that changed stay on screen as they are named", async () => {
+  await put(
+    "dynast.config.ts",
+    `import { git } from "dynast";
+export default () => git.changesSince("HEAD");`,
+  );
+  const git = ["git", "-c", "user.name=T", "-c", "user.email=t@example.com"];
+  await Bun.$`git init --quiet && ${git} commit --quiet --no-gpg-sign --allow-empty -m start`.cwd(
+    dir,
+  );
+  await Bun.write(join(dir, ".gitignore"), "*\n!_a_*b*.txt\n");
+  await put("_a_*b*.txt", "1\n2\n");
+  const { left } = await inTerminal(["run", "x"]);
+  expect(withoutTimes(left)).toBe(
+    "LOG\n✓ Read the changes TIME\n  +2 −0  _a_*b*.txt",
+  );
+});
+
 test("in a terminal, output that a graph prints itself is not erased", async () => {
   await put(
     "dynast.config.ts",

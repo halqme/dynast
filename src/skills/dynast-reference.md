@@ -1,6 +1,6 @@
 ---
 name: dynast-reference
-description: Exact specification of Dynast for agents - what step, agent, decide, sh, ask, graph, acp, and decisionModel take, return, and throw, how a step gets skills and MCP servers, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
+description: Exact specification of Dynast for agents - what step, agent, decide, sh, ask, git, graph, acp, and decisionModel take, return, and throw, how a step gets skills and MCP servers, how dynast check rehearses a graph, what its errors mean, and how each command behaves. Use when writing or debugging a dynast.config.ts needs a precise answer, such as why a branch is missing from the chart, what an agent step returns, or how a graph receives arguments.
 ---
 
 # Dynast reference
@@ -21,15 +21,18 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 
 ## Parts
 
-| Call                                           | Returns                                             | Throws                              | Results in `dynast check`                       |
-| ---------------------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------- |
-| `step(name, run, cases?)`                      | What `run` returns                                  | What `run` throws                   | Each of `cases`, or `undefined` without them    |
-| `agent(name, request, options?)`               | The answer, as a string                             | When the agent fails or stops early | `""`, or an empty string in each of `fields`    |
-| `decide(question, request, choices, options?)` | One of `choices`                                    | When the agent fails or stops early | Each of `choices`                               |
-| `sh(command)`                                  | `{ ok, out }`                                       | Never for a failing command         | `ok: true` and `ok: false`, with an empty `out` |
-| `ask(question, answers, field?)`               | The chosen answer, or the text written in the field | When stdin is closed                | Each answer, and `field`                        |
-| `graph(name, run)`                             | A function that takes and returns what `run` does   | What `run` throws                   | One box, and its steps in a chart of their own  |
-| `ref(name, value)`                             | An object whose `.value` holds the value            | When `name` is empty                | Not a step. It works as in a run                |
+| Call                                           | Returns                                             | Throws                                           | Results in `dynast check`                       |
+| ---------------------------------------------- | --------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------- |
+| `step(name, run, cases?)`                      | What `run` returns                                  | What `run` throws                                | Each of `cases`, or `undefined` without them    |
+| `agent(name, request, options?)`               | The answer, as a string                             | When the agent fails or stops early              | `""`, or an empty string in each of `fields`    |
+| `decide(question, request, choices, options?)` | One of `choices`                                    | When the agent fails or stops early              | Each of `choices`                               |
+| `sh(command)`                                  | `{ ok, out }`                                       | Never for a failing command                      | `ok: true` and `ok: false`, with an empty `out` |
+| `ask(question, answers, field?)`               | The chosen answer, or the text written in the field | When stdin is closed                             | Each answer, and `field`                        |
+| `git.snapshot(options?)`                       | An ID for the working tree as it is                 | Outside a repository, or before its first commit | `""`                                            |
+| `git.changesSince(before, options?)`           | `{ from, to, files, head, cwd }`                    | As above, or when `before` is unknown            | Separate work, mixed work, and no files         |
+| `git.commit(changes, options)`                 | The new commit's ID                                 | See [Git](#git)                                  | `""`                                            |
+| `graph(name, run)`                             | A function that takes and returns what `run` does   | What `run` throws                                | One box, and its steps in a chart of their own  |
+| `ref(name, value)`                             | An object whose `.value` holds the value            | When `name` is empty                             | Not a step. It works as in a run                |
 
 **`step`** is one box in the chart, and steps with the same name share it. The checker clones the examples with `structuredClone`, so they must be plain data. Steps inside a `step` run normally but do not appear in the chart.
 
@@ -160,6 +163,48 @@ A launcher is a function that takes the request, and the step's MCP servers and 
 - The name `dynast` is taken in `mcp` of such a step.
 - Checked with `claude-agent-acp`, `agy acp`, and `opencode acp`.
 
+### Git
+
+`git` commits what the graph's agents changed, and nothing that a person had left unfinished. Record the working tree before the agents start, read what changed since, and commit that:
+
+```ts
+const before = await git.snapshot();
+await agent("Do the work", request);
+const changes = await git.changesSince(before);
+if (changes.files.length === 0) return "There is nothing to commit";
+if (changes.files.some((file) => file.mixed))
+  throw new Error("The work builds on uncommitted changes");
+await git.commit(changes, { title: "Add a --json flag" });
+```
+
+**`git.snapshot({ name, cwd })`** records the working tree, untracked files included. It changes no file and nothing that is staged.
+
+**`git.changesSince(before, { name, cwd })`** takes a snapshot, or `"HEAD"` for all uncommitted changes. In a terminal, the files and their line counts stay on screen.
+
+- `from` and `to` are what to give `git diff`, such as in a request to a reviewer: `` `Review \`git diff ${from} ${to}\`.` `` New files are in it.
+- `files` has the changed files that HEAD does not hold yet, so work that an agent committed itself is left out of it, though not out of `from` and `to`. Each has its `path` from the top of the repository, the lines `added` and `removed`, which are null for a binary file, and `mixed`.
+- `mixed` is true when the work builds on lines that a person had changed but not committed, so it cannot be committed alone. This includes any work in a file that the person had not added to Git yet. It is also true for work on lines that were committed after the snapshot, such as by the agent. Separate changes to one file are not mixed, and only the work is committed.
+- `head` and `cwd` are the commit that was checked out and the top folder of the worktree. `git.commit` uses them.
+
+**`git.commit(changes, { title, details, whole, sign, name, cwd })`** commits the files as they were when the changes were read, not what was written after. Without `cwd`, it uses the folder the changes came from.
+
+- It throws, and commits nothing, when a file is mixed, and names those files. `whole: true` commits them as they were when the changes were read, with the person's lines.
+- It also throws, and commits nothing, when there is nothing to commit, when `title` is empty, when HEAD has moved since the changes were read, and while a merge, cherry-pick, or revert is unfinished.
+- Hooks run as usual. One that turns the commit down stops the step with what it said. A file that a hook stages goes into the commit.
+- The person's Git settings decide whether the commit is signed. `sign: false` makes it unsigned.
+
+All three are steps. Their boxes are named "Record the working tree", "Read the changes", and "Commit", unless `name` gives another. Steps with the same name share a box, so name each one when a graph reads the changes in several places. `cwd` has the same meaning as for `agent`, and a folder inside a repository stands for the whole worktree it is in.
+
+The limits:
+
+- Ignored files are not recorded, so changes to them are not seen or committed.
+- A snapshot stores untracked files in the repository's object database, where they stay until Git cleans them up. Reading the changes does the same. Ignore files that hold secrets.
+- The repository needs a commit first.
+- When a person had staged part of a file that the commit includes, that file is unstaged afterwards. Their edits stay on disk.
+- A worktree or other repository made inside this one counts as a changed file, as with `git add -A`. Make it outside, or in an ignored folder.
+
+There is no part for branches, pushes, merges, or worktrees. Use `sh`, such as `sh("git push")`.
+
 ### Parallel steps
 
 `Promise.all` runs steps at the same time and draws a fork and a join. Agents that edit files at the same time need a folder each: give each one a git worktree in `cwd`. When one throws and nothing catches it, the graph ends, and Dynast stops every process it started. When something catches it, the others keep running. Use `Promise.allSettled` to wait for all of them and look at each result.
@@ -238,7 +283,7 @@ The events:
 | `decision`      | `step`, `choice`, `reason` (null from a decision model), and `confidence` and `probabilities` from a decision model                                                                                                                                                                                    |
 | `wait start`    | `step`, `kind` (`question` or `permission`), `text`, `choices` (as shown, in order), and `field`, the text of the free field, when there is one                                                                                                                                                        |
 | `wait end`      | `step`, and `answer` (the choice, or the text written in the field), or `cancelled: true` when the wait ended without one                                                                                                                                                                              |
-| `silence start` | `step`, when a step that talks to an agent over ACP, or `sh`, gave no sign of life for `DYNAST_SILENT_AFTER` seconds                                                                                                                                                                                   |
+| `silence start` | `step`, when a step that talks to an agent over ACP, `sh`, or `git.commit` gave no sign of life for `DYNAST_SILENT_AFTER` seconds                                                                                                                                                                      |
 | `silence end`   | `step`, and `ms`, the whole length of the silence, when a sign came or the step ended                                                                                                                                                                                                                  |
 | `step end`      | `step`, `name`, `ok` (false when it threw or returned `ok: false`), `ms`, `answer` for `ask`, `error` when it threw, and the fields of `agent` and `decision`                                                                                                                                          |
 | `ref`           | `ref` (a number for the ref), `name`, `from`, `to`, and `seen`: `creation`, `assignment`, `step start`, `step end`, or `graph end`, with `step` for the two at a step                                                                                                                                  |
@@ -251,7 +296,7 @@ A step start without its end is where a run stopped. Steps that share a name, or
 
 A `wait start` without its `wait end` means that the run waits for a person now, unless the process is gone. It is written when the question is shown, for `ask` and for a permission that an agent of a step asks for. Questions from parallel steps are shown one at a time, so at most one wait is open, and a question still in line has no event. A question asked again after an answer that does not match is the same wait. A wait is cancelled when the agent withdraws its request, stdin closes, or Dynast exits, such as on Ctrl+C. Permissions that Dynast answers itself are not logged, and neither are those asked for in the conversation of `dynast chat`, which belongs to no step.
 
-A `silence start` without its `silence end` means that a step gives no sign of life now. Every message from the agent is a sign, also one that shows nothing, such as the `tool_call_update` without a title that Claude Code sends every 30 seconds while a command of its own runs, and so is any output of the command of `sh`. After 5 minutes without one, Dynast writes the event and shows once `No sign of life from “<step name>” for 5m`. The next sign ends the silence, and a later one is reported again. Time in which a question or permission waits for a person, or stands in line for one, is not silence, and the clock starts again after it. `DYNAST_SILENT_AFTER` sets the seconds, and `0` turns it off. Any other value that is not a number of 0 or more stops `run`, `chat`, and `once` before any step runs.
+A `silence start` without its `silence end` means that a step gives no sign of life now. Every message from the agent is a sign, also one that shows nothing, such as the `tool_call_update` without a title that Claude Code sends every 30 seconds while a command of its own runs, and so is any output of the command of `sh`, or of the hooks of `git.commit`. After 5 minutes without one, Dynast writes the event and shows once `No sign of life from “<step name>” for 5m`. The next sign ends the silence, and a later one is reported again. Time in which a question or permission waits for a person, or stands in line for one, is not silence, and the clock starts again after it. `DYNAST_SILENT_AFTER` sets the seconds, and `0` turns it off. Any other value that is not a number of 0 or more stops `run`, `chat`, and `once` before any step runs.
 
 Silence is only reported, and nothing stops the step, because it does not prove that a step hangs. Measured with `claude-agent-acp`, a healthy Opus turn sent nothing for 235 seconds while it thought, and `bun test` printed nothing for 37 seconds. A limit that stopped steps would stop such healthy work. Stop a run yourself, such as with Ctrl+C.
 

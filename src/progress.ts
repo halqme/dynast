@@ -61,6 +61,13 @@ export function keepFailureTail(out: string): void {
     step.kept += `  ${visibleLine(line)}\n`;
 }
 
+export function keepPlainLines(lines: string[]): void {
+  const text = lines.map((line) => `  ${visibleLine(line)}\n`).join("");
+  stepOutput().command(text, "plain");
+  const step = currentStep.getStore();
+  if (step instanceof BriefStep) step.kept += text;
+}
+
 export async function showStep<T>(
   name: string,
   run: () => T | Promise<T>,

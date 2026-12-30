@@ -180,7 +180,7 @@ Each start of `dynast run`, `dynast chat`, or `dynast once` is a session, with a
   dynast.config.ts   A copy, when it differs from the last commit
 ```
 
-The folder is under `XDG_STATE_HOME` instead, when it is set. `<project>` is the path of the folder that holds `dynast.config.ts`, or else of the folder where Dynast started. Each step's start is written as it starts, so a run that crashed shows where it stopped. When a question or an agent's permission request is shown, and when that wait ends, is written too, so a program that follows the file can tell that the run waits for a person. A step that talks to an agent, or `sh`, that gives no sign of life for 5 minutes is written as a silence and shown once, and it keeps running. `DYNAST_SILENT_AFTER` sets the seconds, and `0` turns it off. A step's end has whether it failed, how long it took, the answer of a question, and for an agent, the role, the command, and where that came from. Steps have numbers, so ones with the same name, or that run in parallel, stay apart. In a Git repository the session also holds HEAD, the last commit that changed `dynast.config.ts`, and whether anything is uncommitted. A log that cannot be written does not stop the run, and old logs are not deleted.
+The folder is under `XDG_STATE_HOME` instead, when it is set. `<project>` is the path of the folder that holds `dynast.config.ts`, or else of the folder where Dynast started. Each step's start is written as it starts, so a run that crashed shows where it stopped. When a question or an agent's permission request is shown, and when that wait ends, is written too, so a program that follows the file can tell that the run waits for a person. A step that talks to an agent, `sh`, or `git.commit` that gives no sign of life for 5 minutes is written as a silence and shown once, and it keeps running. `DYNAST_SILENT_AFTER` sets the seconds, and `0` turns it off. A step's end has whether it failed, how long it took, the answer of a question, and for an agent, the role, the command, and where that came from. Steps have numbers, so ones with the same name, or that run in parallel, stay apart. In a Git repository the session also holds HEAD, the last commit that changed `dynast.config.ts`, and whether anything is uncommitted. A log that cannot be written does not stop the run, and old logs are not deleted.
 
 To see in the log how a graph went, such as how often a loop ran, keep the value in a `ref`:
 
@@ -228,6 +228,9 @@ until bun test; do dynast once "Fix the failing tests"; done
 | `decide(question, request, choices, options?)` | Has an agent choose one of `choices`, and returns it                                    |
 | `sh(command)`                                  | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
 | `ask(question, answers, field?)`               | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
+| `git.snapshot(options?)`                       | Records the working tree before agents change it                                        |
+| `git.changesSince(before, options?)`           | Reads what changed since a snapshot, or since `"HEAD"`                                  |
+| `git.commit(changes, options)`                 | Commits those changes, and nothing a person had left unfinished                         |
 | `acp(command)`                                 | Makes a `launch` for an agent that speaks ACP, such as `acp("agy acp")`                 |
 | `decisionModel({ url, model, key? })`          | Makes a decision model for `decide`, from any server with a Jev-compatible API          |
 | `graph(name, run)`                             | Makes a part that a larger graph can hold. Exported, it also runs alone                 |
@@ -275,6 +278,17 @@ const next = await decide("Where next?", findings, [
 
 `decide` takes the options of `agent`, except `fields`. Its agent can also be a decision model, which picks a choice without writing text: give a role `decisionModel({ url, model, key })` in `agents`, and `decide` that role.
 
+To commit exactly what the agents changed, record the working tree before they start. What you had left unfinished stays out of the commit, even in the same file:
+
+```ts
+const before = await git.snapshot();
+await agent("Do the work", request);
+const changes = await git.changesSince(before);
+await git.commit(changes, { title: "Add a --json flag" });
+```
+
+Work that builds on lines you had not committed cannot be committed alone. Those files are `mixed` in `changes.files`, and `commit` stops and names them, unless `whole: true` commits them with your lines. Ignored files are not recorded, and the repository needs a commit first. `dynast skill dynast-reference` has the other limits. For branches, pushes, and worktrees, use `sh`.
+
 A graph can hold another one. Wrap a part in `graph`, and call it like the function it wraps. `dynast view` draws it as one box, and its steps once in a chart of their own. Export it, and it also runs alone, as `dynast run commit`:
 
 ```ts
@@ -283,7 +297,7 @@ export const commit = graph("Commit", async () => {
 });
 ```
 
-`agent`, `decide`, `sh`, and `ask` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
+`agent`, `decide`, `sh`, `ask`, and the parts of `git` are built on `step`. Build what else you need on it too. Put anything with outside effects, or that changes from run to run such as the time, inside a `step`, because `dynast view` runs the code between steps for real.
 
 ## Let an agent write the graph
 

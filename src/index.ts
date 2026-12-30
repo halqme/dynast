@@ -1,7 +1,4 @@
 /// <reference types="bun" preserve="true" />
-import { existsSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { resolve } from "node:path";
 import { connect } from "./acp.ts";
 import {
   type AgentSource,
@@ -19,6 +16,7 @@ import {
   isDecisionModel,
   makeDecisionModel,
 } from "./decision.ts";
+import { folderFor } from "./folder.ts";
 import { streamAndCollect } from "./process.ts";
 import {
   keepAnswer,
@@ -57,6 +55,13 @@ export type Tools = { mcp: Record<string, McpServer>; cwd: string };
 export type Launch = (ask: string, tools?: Tools) => Promise<string>;
 
 export { ref, type Ref } from "./ref.ts";
+export {
+  git,
+  type GitChanges,
+  type GitCommitOptions,
+  type GitFile,
+  type GitStepOptions,
+} from "./git.ts";
 export type { DecisionModel, DecisionModelOptions } from "./decision.ts";
 
 const launchCommands = new WeakMap<Launch, string>();
@@ -212,7 +217,7 @@ function useLaunch(
   chosen: { command?: string; from: AgentSource },
   cwd: string | undefined,
 ): (request: string, mcp: Record<string, McpServer>) => Promise<string> {
-  const folder = folderFor(cwd);
+  const folder = folderFor(cwd, "the agent");
   noteStep("agent", {
     role: role ?? (launch ? null : "default"),
     agent: chosen.command ?? null,
@@ -221,14 +226,6 @@ function useLaunch(
   });
   const start = launch ?? acp(chosen.command as string);
   return (request, mcp) => start(request, { mcp, cwd: folder });
-}
-
-function folderFor(cwd: string | undefined): string {
-  if (cwd === undefined) return process.cwd();
-  const folder = resolve(cwd.replace(/^~(?=\/|$)/, homedir()));
-  if (!existsSync(folder) || !statSync(folder).isDirectory())
-    throw new Error(`There is no folder ${cwd} for the agent to work in`);
-  return folder;
 }
 
 function requireFreeAnswerServer(

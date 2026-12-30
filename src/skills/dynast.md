@@ -98,6 +98,29 @@ The reviewer gets the original request, or it could not notice missing work. The
 - **Make a part that you reuse, or that runs alone, a `graph`.** `export const commit = graph("Commit", async () => { … })` is one box in the chart of every graph that calls it, with its steps drawn once on their own, and `dynast run commit` runs it alone. A plain helper function such as `pass` above is fine when its steps belong in the chart of the graph that calls it.
 - **Name each part once.** Graphs with the same name share a box, as steps do.
 
+### Commits
+
+- **Do not commit with `sh("git add -A && git commit …")`.** It takes in what the person had left unfinished. Call `git.snapshot()` before the agents start, and commit only what changed since:
+
+  ```ts
+  const before = await git.snapshot();
+  await agent("Do the work", `${request}\nDo not commit.`);
+  const changes = await git.changesSince(before);
+  if (changes.files.length === 0) return "There is nothing to commit";
+  const whole = changes.files.some((file) => file.mixed);
+  if (whole) {
+    const answer = await ask(
+      "Some of the work builds on your uncommitted lines. Commit those files whole?",
+      ["Stop", "Commit whole"],
+    );
+    if (answer === "Stop") return;
+  }
+  await git.commit(changes, { title: "Add a --json flag", whole });
+  ```
+
+- **Commit what was checked.** `git.commit` holds the files as they were when `git.changesSince` read them, so read the changes again after a later step edits files. Give a reviewer the same changes: `` `git diff ${changes.from} ${changes.to}` ``.
+- **Give repeated Git steps a `name`.** Two calls of `git.changesSince` share the box "Read the changes" otherwise. For branches, pushes, and worktrees, use `sh`. `dynast-reference` lists the limits.
+
 ### Loops and failures
 
 - **Bound every loop that an agent drives,** and throw a message that says what still fails. Two to five attempts is usual, because an agent that failed three times on the same output rarely succeeds on the tenth. A loop that a person can leave needs no bound.

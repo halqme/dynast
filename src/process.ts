@@ -7,9 +7,11 @@ const running = new Set<number>();
 export async function streamAndCollect(
   command: string[],
   look: "plain" | "dim" = "plain",
+  options: { cwd?: string; env?: Record<string, string | undefined> } = {},
 ) {
   const output = stepOutput();
   const child = Bun.spawn(command, {
+    ...options,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
