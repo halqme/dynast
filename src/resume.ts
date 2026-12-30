@@ -47,6 +47,8 @@ type OldStep = {
   dropped?: true;
   stopped?: true;
   session?: Conversation;
+  /** Restore took away the work that its conversation tells of. */
+  workGone?: true;
 };
 
 type OldRun = {
@@ -80,16 +82,16 @@ export function resume(
     throw new Error(
       `The run ${session} still goes on, as process ${run.dynast.pid}. Let it end, or stop it, before resuming it`,
     );
-  const left = stillRunning(run.processes);
+  const family = holdChain(dirname(folder), session, run, runs);
+  const left = stillRunning(family.flatMap(({ run }) => run.processes));
   if (left.length > 0)
     throw new Error(
       [
-        `Processes that the run ${session} started still run, and may still change files:`,
+        `Processes that the run ${session}, or a resume of the same run, started still run, and may still change files:`,
         ...left.map(({ pid, command }) => `  ${pid}  ${oneLine(command, 10)}`),
         `Stop them before resuming it, such as with: kill ${left.map(({ pid }) => pid).join(" ")}`,
       ].join("\n"),
     );
-  holdChain(dirname(folder), session, run, runs);
   if (run.args === null)
     throw new Error(
       `The run ${session} was given arguments that cannot be given again`,
@@ -164,15 +166,17 @@ function findRun(
   return { ...found, runs };
 }
 
+/** Returns the first run and every resume of it. */
 function holdChain(
   parent: string,
   session: string,
   run: OldRun,
   runs: readonly FoundRun[],
-): void {
+): FoundRun[] {
   const [root = session] = run.chain;
-  for (const { folder, run: other } of runs) {
-    if (basename(folder) === session || !other.chain.includes(root)) continue;
+  const family = runs.filter(({ run }) => run.chain.includes(root));
+  for (const { folder, run: other } of family) {
+    if (basename(folder) === session) continue;
     const [going] = stillRunning([other.dynast]);
     if (going)
       throw new Error(
@@ -180,7 +184,7 @@ function holdChain(
       );
   }
   const file = openSync(join(parent, root, RESULTS_FILE), "r");
-  if (lockNow(file)) return;
+  if (lockNow(file)) return family;
   closeSync(file);
   throw new Error(
     `Another resume of the same run has just started. Let it end, or stop it, before resuming ${session}`,
@@ -281,7 +285,10 @@ function readRun(
   const used = new Set<string>();
   const cuts = new Map<number, number>();
   let cutAll = false;
+  let failedLast: string[] = [];
   for (const entry of entries) {
+    if (entry.type === "kept" || entry.type === "start") failedLast = [];
+    if (entry.type === "end" && "error" in entry) failedLast.push(entry.step);
     if (entry.type === "kept") {
       used.add(entry.step);
       if (run.steps.get(entry.step)?.outcome === undefined)
@@ -304,11 +311,13 @@ function readRun(
         start: entry.seq,
         name: entry.name,
         touchesFiles: entry.kind !== "ask",
-        ...(old?.session && !old.dropped && { session: old.session }),
+        ...(old?.session &&
+          !old.dropped && { session: old.session, workGone: old.workGone }),
       });
     } else if (entry.type === "session") {
       const step = run.steps.get(entry.step);
       if (step?.epoch === epoch) {
+        delete step.workGone;
         if (entry.session) step.session = entry.session;
         else delete step.session;
       }
@@ -320,21 +329,18 @@ function readRun(
       }
     } else if (entry.type === "graph end") {
       run.ended = { ok: entry.ok };
-      for (const key of [entry.stoppedBy ?? []].flat()) {
-        const stopped = run.steps.get(key);
-        if (stopped)
-          run.steps.set(key, {
-            ...stopped,
-            outcome: { unkept: true },
-            stopped: true,
-          });
-      }
+      runAgain(run, [entry.stoppedBy ?? []].flat());
+    } else if (entry.type === "files" && entry.restored) {
+      for (const [key, step] of run.steps)
+        if (step.session) run.steps.set(key, { ...step, workGone: true });
     }
     if ("files" in entry) {
       run.files = entry.files;
       run.filesAt = { epoch, seq: entry.seq, git: head.git };
     }
   }
+  // Cut off before the graph could end by them, or go on from them.
+  if (run.ended === undefined) runAgain(run, failedLast);
   for (const [key, step] of run.steps) {
     if (used.has(key) || step.epoch === epoch || step.end === undefined)
       continue;
@@ -360,6 +366,14 @@ function readRun(
     )
       run.cutBeside.add(key);
   return run;
+}
+
+function runAgain(run: OldRun, failed: readonly string[]): void {
+  for (const key of failed) {
+    const step = run.steps.get(key);
+    if (step)
+      run.steps.set(key, { ...step, outcome: { unkept: true }, stopped: true });
+  }
 }
 
 function outcomeOf(entry: Outcome): Outcome {
@@ -492,14 +506,14 @@ class Resumption implements Plan {
     );
     await restoreFiles(top, now.tree, before.tree);
     this.restored = true;
-    run.accept({ tree: before.tree, head: now.head });
+    run.accept({ tree: before.tree, head: now.head }, true);
   }
 
   earlier(step: string): Earlier | undefined {
     const old = this.old.steps.get(step);
     if (!old?.session || old.dropped) return undefined;
     if (old.end !== undefined && !old.stopped) return undefined;
-    if (this.restored)
+    if (this.restored || old.workGone)
       return {
         lost: "Restore took away its unfinished work, which its conversation tells of",
       };

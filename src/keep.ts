@@ -37,7 +37,7 @@ export type Entry = { seq: number } & (
   | { type: "start"; step: string; name: string; kind: StepKind }
   | ({ type: "kept"; step: string } & Outcome)
   | ({ type: "end"; step: string; name: string; files: Files } & Outcome)
-  | { type: "files"; files: Files }
+  | { type: "files"; files: Files; restored?: true }
   | { type: "session"; step: string; session: Conversation | null }
   | ({ type: "process" } & Started)
   | {
@@ -199,9 +199,9 @@ export class KeptRun {
     this.write({ type: "session", step, session });
   }
 
-  accept(files: Files): void {
+  accept(files: Files, restored = false): void {
     this.files = files;
-    this.write({ type: "files", files });
+    this.write({ type: "files", files, ...(restored && { restored }) });
   }
 
   noteProcess(process: Started): void {
