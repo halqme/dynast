@@ -1,4 +1,13 @@
-import { agent, ask, git, type GitChanges, sh, step } from "dynast";
+import {
+  agent,
+  ask,
+  type Conversation,
+  conversation,
+  git,
+  type GitChanges,
+  sh,
+  step,
+} from "dynast";
 
 // The person's claude.ai connectors cost each agent thousands of tokens. Only "strong" keeps them,
 // since it reads the person's rules in Linear.
@@ -13,18 +22,20 @@ export const agents = {
 const LEAVE_UNCOMMITTED =
   "\nDo not commit. A person reviews the changes first.";
 
+/**
+ * One agent looks into the request, does the work, and mends it, in one conversation, so that it
+ * reads the code once. Only "Try to break it" has an agent of its own, which does not judge itself.
+ */
 export default async function change(request: string) {
   requireRequest(request);
   const start = await step("Which commit is checked out?", head, ["a commit"]);
   const before = await git.snapshot();
-  const { brief, questions } = await agent(
+  const worker = hireWorker();
+  const { questions } = await worker.agent(
     "Look into the request",
     lookInto(request),
     {
-      role: "strong",
       fields: {
-        brief:
-          "For the agent that does the work: what to reach, what you saw and tried with what came out, the way to take, and how to see in use that it is done",
         questions:
           "For the person, in the language of the request: the choices that only they can make, each with its options and your recommendation. Empty when there are none",
       },
@@ -32,32 +43,35 @@ export default async function change(request: string) {
   );
   const settled = await settle(questions);
   if (settled === undefined) return "Nothing was changed";
-  await agent(
+  await worker.agent(
     "Do the work",
-    `${request}\nAnother agent looked into it first and found this. Depart from it where you see that something in it does not hold:\n${brief}${settled}${LEAVE_UNCOMMITTED}`,
-    { role: "strong" },
+    `Now do the work.${settled}\nWrite a comment only for what the code cannot say. Before you end, use the work as the person would, and see that the trouble is gone or the wish is met.${LEAVE_UNCOMMITTED}`,
   );
   if (await hasCommitted(start)) await uncommit(start);
-  // The brief stays out, so that the work is not tried through the same eyes.
-  return review(request + settled, before);
+  return review(request + settled, before, worker);
+}
+
+/** Remembers the request and the code from one step to the next. */
+function hireWorker() {
+  return conversation({ role: "strong" });
 }
 
 /** Requests prepared outside the graph went well: how things are now seen in use, ways tried, and the person's choices settled. */
 function lookInto(request: string) {
   return [
-    "A person asked for this in this repository. Another agent will do it after you, and knows only the request and what you write. Do not do it. Find out what that agent would otherwise get wrong.",
+    "A person asked for this in this repository. Do not do it yet. First find out what you would otherwise get wrong. You will do the work afterwards, in this conversation.",
     "- Work out what the person wants to be different when they use it. A way of doing it that they name may be a guess: see whether it holds, and say so when it does not.",
     "- Look at how it is now by using it, not only by reading: make the trouble happen, or do by hand what they want, in a throwaway folder outside this repository.",
     "- When there are several ways and trying can settle it, try them in small and go by what came out.",
     "- A choice that only the person can make, because it depends on what they want and no trial settles it, is a question for them. Ask only what changes the work, with the options and the one you would take. Most requests have none.",
-    "Keep it as short as the request allows: a small, clear request needs a line or two, and no trials. Work alone, without subagents. Change no file in this repository. Stop every process you start by its ID, and remove your throwaway folders.",
+    "Take no longer than the request needs: a small, clear one needs no trials. You need not write down what you found. Work alone, without subagents. Change no file in this repository. Stop every process you start by its ID, and remove your throwaway folders.",
     "",
     request,
   ].join("\n");
 }
 
 /**
- * The questions and the person's answer, for the agents that follow, or undefined when they stop.
+ * The questions and the person's answer, for the work that follows, or undefined when they stop.
  * A small request has no questions, and goes on without waiting for anyone.
  */
 async function settle(questions: string) {
@@ -81,14 +95,12 @@ async function settle(questions: string) {
 }
 
 /** The work is what changed since `before`. Run by itself, it is all uncommitted changes. */
-export async function review(request?: string, before = "HEAD") {
-  const done = await git.changesSince(before, { name: "Read the work so far" });
-  if (await isLargeChange(done))
-    await agent(
-      "Clean up the comments",
-      `/pstack:no-comments The scope is \`${diff(done)}\`, new files included. Remove or change only comments that this diff adds. Change nothing outside the lines it adds, not even to fix what a comment explains, and rename nothing that existed before. Give every subagent these limits too, and undo any edit that breaks them.${LEAVE_UNCOMMITTED}`,
-    );
-  await pass();
+export async function review(
+  request?: string,
+  before = "HEAD",
+  worker: Conversation = hireWorker(),
+) {
+  await pass(worker, before);
   while (true) {
     const changes = await git.changesSince(before);
     if (changes.files.length === 0) return "There is no work left to commit";
@@ -100,12 +112,11 @@ export async function review(request?: string, before = "HEAD") {
     if (next === "Stop") return;
     if (next === "Commit") return commit(changes);
     if (next !== "Try to break it") {
-      await agent(
+      await worker.agent(
         "Make the requested change",
         `A person looked at the work, \`${diff(changes)}\`, and wants this changed. Do only that.${LEAVE_UNCOMMITTED}\n${next}`,
-        { role: "strong" },
       );
-      await pass();
+      await pass(worker, before);
       continue;
     }
     const findings = await agent(
@@ -120,12 +131,11 @@ export async function review(request?: string, before = "HEAD") {
     );
     if (fix === "Leave") continue;
     const wish = fix === "Fix" ? "" : `\nA person says how:\n${fix}`;
-    await agent(
+    await worker.agent(
       "Fix the findings",
-      `Make each of these findings happen yourself. Look for the cause behind those that hold, as several may share one, and fix that rather than each symptom. Then do the same again, and see that it no longer happens. Add a test only for behavior that a later change could break without anyone noticing, not one for each finding. Say which findings you did not fix, and why.${LEAVE_UNCOMMITTED}${wish}\n${findings}`,
-      { role: "strong" },
+      `Another agent tried to break the work, \`${diff(changes)}\`. Make each of these findings happen yourself. Look for the cause behind those that hold, as several may share one, and fix that rather than each symptom. Then do the same again, and see that it no longer happens. Add a test only for behavior that a later change could break without anyone noticing, not one for each finding. Say which findings you did not fix, and why.${LEAVE_UNCOMMITTED}${wish}\n${findings}`,
     );
-    await pass();
+    await pass(worker, before);
   }
 }
 
@@ -177,27 +187,14 @@ async function uncommit(start: string) {
   });
 }
 
-function isLargeChange({ files }: GitChanges) {
-  return step(
-    "Is this a large change?",
-    async () => {
-      let added = 0;
-      for (const file of files)
-        if (/^(src|test)\//.test(file.path)) added += file.added ?? 0;
-      return added >= 200;
-    },
-    [true, false],
-  );
-}
-
-async function pass() {
+async function pass(worker: Conversation, before: string) {
   for (let fixes = 0; ; fixes++) {
     const result = await checks();
     if (result.ok) return;
     if (fixes === 3) throw new Error("The checks still fail after 3 fixes");
-    await agent(
+    await worker.agent(
       "Fix the checks",
-      `The checks fail. Fix the cause.${LEAVE_UNCOMMITTED}\n${result.out.slice(-20_000)}`,
+      `The checks fail on the work, \`git diff ${before}\`. Fix the cause.${LEAVE_UNCOMMITTED}\n${result.out.slice(-20_000)}`,
     );
   }
 }
