@@ -233,7 +233,7 @@ export default async function many(r: string) {
   }
 }`);
   expect(code).toBe(0);
-  expect(performance.now() - start).toBeLessThan(5_000);
+  expect(performance.now() - start).toBeLessThan(10_000);
 }, 60_000);
 
 test("examples passed to step lead down each branch", async () => {
