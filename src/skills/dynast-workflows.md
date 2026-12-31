@@ -13,17 +13,18 @@ Workflow skills and methods mix two things: the order of work, and how to do eac
 2. List its phases, the file or result each one hands over, its loops, its gates, and the points where a person decides.
 3. Translate:
 
-   | In the source                         | In the graph                                               |
-   | ------------------------------------- | ---------------------------------------------------------- |
-   | "First … then …"                      | The order of the calls                                     |
-   | "Must pass", "never skip", "STOP if"  | `sh` or `step`, then `if` and `throw`                      |
-   | "At most N times"                     | A counter                                                  |
-   | "Ask the user", "wait for approval"   | `ask`                                                      |
-   | "In parallel"                         | `Promise.all`, with a separate place for each writer       |
-   | "For each task"                       | A `step` that reads a list, then `for`                     |
-   | "Use model X for this role"           | A role in `agents`, such as `{ role: "strong" }`           |
-   | Advice on how to do one piece         | The request to that agent, or a skill named in the request |
-   | Rules for managing subagents or todos | Nothing. The graph does this now                           |
+   | In the source                         | In the graph                                                       |
+   | ------------------------------------- | ------------------------------------------------------------------ |
+   | "First … then …"                      | The order of the calls                                             |
+   | "Must pass", "never skip", "STOP if"  | `sh` or `step`, then `if` and `throw`                              |
+   | "At most N times"                     | A counter                                                          |
+   | "Ask the user", "wait for approval"   | `ask`                                                              |
+   | "In parallel"                         | `Promise.all`, with a separate place for each writer               |
+   | "First one wins", "give up after …"   | A `signal`, from an `AbortController` or `AbortSignal.timeout(ms)` |
+   | "For each task"                       | A `step` that reads a list, then `for`                             |
+   | "Use model X for this role"           | A role in `agents`, such as `{ role: "strong" }`                   |
+   | Advice on how to do one piece         | The request to that agent, or a skill named in the request         |
+   | Rules for managing subagents or todos | Nothing. The graph does this now                                   |
 
 4. Drop what this project does not need. Ask the person when the source leaves a real choice open.
 5. Run `dynast check`, and compare the chart with your list, phase by phase. Tell the person what you left out and why.

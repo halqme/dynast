@@ -196,7 +196,7 @@ Setting `.value` logs the change at once. A change inside the value, such as `li
 
 ### Resume
 
-When a run is cut off, by a crash, Ctrl+C, a closed terminal, or a step that failed, `dynast resume` goes on with the newest run in the project, and `dynast resume <session>` with another, named by its session folder. It runs the same graph again from its start, with the same arguments, but each step that had finished gives its kept result instead of running, and shows one line for it: `↺ <step> · result kept`. A failure that the graph went on from, with later steps after it, is thrown again as it was. The step that was cut off runs again, and so does the failure that stopped the graph: every failure that no step came after, also one inside another step, or one that the graph caught and threw again as an error of its own. So does a step whose result or failure does not come back exactly as it was, such as an instance of a class, a subclass of `Error`, a `Buffer`, or an object without a prototype; `undefined`, a `Date`, and a `Map` come back. A step is known by where it is in the graph, its name and kind, what it was given, such as its request, role, skills, the source of its function, or the arguments of a graph inside a graph, and how many times that came up before. It is not known by the command of its role, so you may give a role another agent before you resume, and its step then begins again. Once the graph takes another way, because a step is new or runs again, no later result is used, though steps that ran beside it in parallel keep theirs. Graphs need nothing for this.
+When a run is cut off, by a crash, Ctrl+C, a closed terminal, or a step that failed, `dynast resume` goes on with the newest run in the project, and `dynast resume <session>` with another, named by its session folder. It runs the same graph again from its start, with the same arguments, but each step that had finished gives its kept result instead of running, and shows one line for it: `↺ <step> · result kept`. A failure that the graph went on from, with later steps after it, is thrown again as it was, and so is the stop of a step by its `signal`. Results come back in the order in which the steps ended, so a race has the same winner. The step that was cut off runs again, and so does the failure that stopped the graph: every failure that no step came after, also one inside another step, or one that the graph caught and threw again as an error of its own. So does a step whose result or failure does not come back exactly as it was, such as an instance of a class, a subclass of `Error`, a `Buffer`, or an object without a prototype; `undefined`, a `Date`, and a `Map` come back. A step is known by where it is in the graph, its name and kind, what it was given, such as its request, role, skills, the source of its function, or the arguments of a graph inside a graph, and how many times that came up before. It is not known by the command of its role, so you may give a role another agent before you resume, and its step then begins again. Once the graph takes another way, because a step is new or runs again, no later result is used, though steps that ran beside it in parallel keep theirs. Graphs need nothing for this.
 
 Before the first step that runs, Dynast compares the files with those after the last finished step. A step cut off halfway leaves files that the steps after it do not expect, and so do your own edits since. When they differ, it lists them with their line counts, and you choose:
 
@@ -260,8 +260,8 @@ until bun test; do dynast once "Fix the failing tests"; done
 | `agent(name, request, options?)`               | Asks an agent and returns its answer. Throws on failure                                 |
 | `conversation(options?)`                       | Gives several steps one agent that remembers, through its `agent(name, request)`        |
 | `decide(question, request, choices, options?)` | Has an agent choose one of `choices`, and returns it                                    |
-| `sh(command)`                                  | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
-| `ask(question, answers, field?)`               | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
+| `sh(command, options?)`                        | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
+| `ask(question, answers, field?, options?)`     | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
 | `git.snapshot(options?)`                       | Records the working tree before agents change it                                        |
 | `git.changesSince(before, options?)`           | Reads what changed since a snapshot, or since `"HEAD"`                                  |
 | `git.commit(changes, options)`                 | Commits those changes, and nothing a person had left unfinished                         |
@@ -300,7 +300,7 @@ const { title, details } = await agent("Write the commit message", request, {
 });
 ```
 
-Each `agent` begins knowing nothing. When one agent should do several steps, such as look into a request and then do it, open a conversation, so that it need not read everything again. It takes the options of `agent`, and each step takes only `fields`:
+Each `agent` begins knowing nothing. When one agent should do several steps, such as look into a request and then do it, open a conversation, so that it need not read everything again. It takes the options of `agent`, and each step takes only `fields` and `signal`:
 
 ```ts
 const worker = conversation({ role: "strong" });
@@ -324,6 +324,31 @@ const next = await decide("Where next?", findings, [
 ```
 
 `decide` takes the options of `agent`, except `fields`. Its agent can also be a decision model, which picks a choice without writing text: give a role `decisionModel({ url, model, key })` in `agents`, and `decide` that role.
+
+To stop a step that takes too long, or that is no longer needed, give it a `signal`, a plain `AbortSignal`. `agent`, the `agent` of a conversation, `decide`, `sh`, and `ask` take one. Leaving a `Promise.race` alone stops nothing: the step that lost goes on changing files.
+
+```ts
+const { ok, stopped, out } = await sh("bun test", {
+  signal: AbortSignal.timeout(10 * 60_000),
+});
+if (stopped) throw new Error("The tests took over 10 minutes");
+```
+
+A stopped `sh` returns `ok: false` with `stopped: true`. The others throw the reason of the signal, a `TimeoutError` after `AbortSignal.timeout` and an `AbortError` after `abort()`, unless you gave `abort` another reason. To take the first of two and stop the other, use an `AbortController`:
+
+```ts
+const rest = new AbortController();
+const { signal } = rest;
+const tries = [
+  agent("Try one way", request, { cwd: one, signal }),
+  agent("Try another way", request, { cwd: other, signal }),
+];
+const first = await Promise.any(tries);
+rest.abort();
+await Promise.allSettled(tries); // Until nothing of the other one runs
+```
+
+When a stopped step ends, the processes it started have ended too, with those that they started. They get a moment to end by themselves, and are then killed. What the step had already written stays. The screen and the log show it as `■ … stopped`, not as failed. Go by what a step returned or threw, not by `signal.aborted`, which may be another value in `dynast resume`.
 
 To commit exactly what the agents changed, record the working tree before they start. What you had left unfinished stays out of the commit, even in the same file:
 

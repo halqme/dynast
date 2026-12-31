@@ -19,8 +19,30 @@ export function stillRunning(recorded: readonly Started[]): Running[] {
     stdout: "pipe",
     stderr: "ignore",
   });
-  if (!success) return [];
-  const table = readTable(stdout.toString(), Date.now());
+  return success
+    ? runningIn(readTable(stdout.toString(), Date.now()), recorded)
+    : [];
+}
+
+/** The processes that run now, or undefined when `ps` fails. */
+export async function processTable(): Promise<Running[] | undefined> {
+  const child = Bun.spawn(PS, {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const [text, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    child.exited,
+  ]);
+  return code === 0 ? readTable(text, Date.now()) : undefined;
+}
+
+/** The recorded processes that are in the table, with the members of their groups and all below. */
+export function runningIn(
+  table: readonly Running[],
+  recorded: readonly Started[],
+): Running[] {
   const byPid = new Map(table.map((row) => [row.pid, row]));
   const found = new Map<number, Running>();
   for (const { pid, started, group } of recorded) {
@@ -43,31 +65,24 @@ export async function descendantsSince(
   root: number,
   since: number,
 ): Promise<Started[]> {
-  const child = Bun.spawn(PS, {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  const [text, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    child.exited,
-  ]);
-  if (code !== 0) return [];
+  const table = await processTable();
+  if (table === undefined) return [];
   const now = Date.now();
-  return descendants(readTable(text, now), [root])
+  return descendants(table, [root])
     .filter(({ started }) => started >= since && started <= now - 2000)
     .map(({ pid, started }) => ({ pid, started }));
 }
 
-const PS = ["ps", "-A", "-o", "pid=,ppid=,pgid=,etime=,command="];
+const PS = ["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,etime=,command="];
 
 function readTable(text: string, now: number): Running[] {
   const rows: Running[] = [];
   for (const line of text.split("\n")) {
-    const [, pid, parent, pgid, elapsed, command = ""] =
-      /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s?(.*)$/.exec(line) ?? [];
+    const [, pid, parent, pgid, state, elapsed, command = ""] =
+      /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s?(.*)$/.exec(line) ?? [];
     const seconds = elapsed === undefined ? undefined : readElapsed(elapsed);
-    if (seconds === undefined) continue;
+    // A zombie has ended, and only waits for its parent to look.
+    if (seconds === undefined || state?.startsWith("Z")) continue;
     rows.push({
       pid: Number(pid),
       parent: Number(parent),

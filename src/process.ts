@@ -1,18 +1,118 @@
 import { stepOutput } from "./progress.ts";
 import { watchSilence } from "./silence.ts";
+import {
+  processTable,
+  runningIn,
+  type Started,
+  stillRunning,
+} from "./survivors.ts";
 import { showProgress } from "./terminal.ts";
 
+/** How long a stopped process may take to end by itself, before it is killed. */
+const GRACE_MS = 2000;
+const GIVE_UP_MS = 10_000;
+const LOOK_MS = 1000;
+
 const running = new Set<number>();
+const families = new Set<Family>();
+let looking: ReturnType<typeof setInterval> | undefined;
 let noteStart: ((pid: number) => void) | undefined;
 
 export function onProcessStart(listener: (pid: number) => void): void {
   noteStart = listener;
 }
 
+/**
+ * A process that a signal may stop, and all that came of it. What was seen once stays known, as a
+ * process whose parent has ended is no longer below the others.
+ */
+export class Family {
+  private readonly known = new Map<number, Started>();
+  private stopping = false;
+
+  constructor(private readonly root: number) {
+    this.known.set(root, { pid: root, started: Date.now(), group: true });
+    families.add(this);
+    looking ??= setInterval(lookAtFamilies, LOOK_MS).unref();
+  }
+
+  /** Ends when no process of it is left. */
+  async stop(): Promise<void> {
+    this.stopping = true;
+    const start = performance.now();
+    const told = new Set<number>();
+    while (true) {
+      const table = await processTable();
+      const took = performance.now() - start;
+      const signal = took < GRACE_MS ? "SIGTERM" : "SIGKILL";
+      if (table === undefined) {
+        send(-this.root, "SIGKILL");
+        send(this.root, "SIGKILL");
+        break;
+      }
+      const left = this.look(table);
+      if (left.length === 0) break;
+      if (took > GRACE_MS + GIVE_UP_MS) {
+        showProgress(`Cannot stop process ${left.join(", ")}\n`);
+        break;
+      }
+      for (const pid of left) {
+        if (signal === "SIGTERM" && told.has(pid)) continue;
+        told.add(pid);
+        send(pid, signal);
+      }
+      await Bun.sleep(50);
+    }
+    this.forget();
+  }
+
+  look(table: Parameters<typeof runningIn>[0]): number[] {
+    const found = runningIn(table, [...this.known.values()]);
+    for (const { pid, pgid, started } of found)
+      if (!this.known.has(pid))
+        this.known.set(pid, {
+          pid,
+          started,
+          ...(pid === pgid && { group: true }),
+        });
+    return found.map(({ pid }) => pid);
+  }
+
+  killIfStopping(): void {
+    if (!this.stopping) return;
+    for (const { pid } of stillRunning([...this.known.values()]))
+      send(pid, "SIGKILL");
+  }
+
+  forget(): void {
+    families.delete(this);
+    if (families.size > 0) return;
+    clearInterval(looking);
+    looking = undefined;
+  }
+}
+
+function lookAtFamilies(): void {
+  processTable()
+    .then((table) => {
+      if (table) for (const family of families) family.look(table);
+    })
+    .catch(() => {});
+}
+
+function send(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // It ended since the look at it, or the next look finds it again.
+  }
+}
+
 export async function streamAndCollect(
   command: string[],
   look: "plain" | "dim" = "plain",
   options: { cwd?: string; env?: Record<string, string | undefined> } = {},
+  signal?: AbortSignal,
 ) {
   const output = stepOutput();
   const child = Bun.spawn(command, {
@@ -25,31 +125,58 @@ export async function streamAndCollect(
   running.add(child.pid);
   noteStart?.(child.pid);
   const silence = watchSilence();
+  const family = signal && new Family(child.pid);
+  const stopped = Promise.withResolvers<void>();
+  const stop = () => stopped.resolve(family?.stop());
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  let ended = false;
   try {
     let all = "";
-    const collect = async (stream: ReadableStream<Uint8Array>) => {
-      let own = "";
+    let stdout = "";
+    const collect = async (
+      stream: ReadableStream<Uint8Array>,
+      keep?: (text: string) => void,
+    ) => {
       const decoder = new TextDecoder();
       const add = (text: string) => {
-        own += text;
+        if (!text || ended) return;
+        keep?.(text);
         all += text;
-        if (!text) return;
         silence.alive();
         output.command(text, look);
       };
       for await (const chunk of stream)
         add(decoder.decode(chunk, { stream: true }));
       add(decoder.decode());
-      return own;
     };
-    const [stdout, , code] = await Promise.all([
-      collect(child.stdout),
+    const done = Promise.all([
+      child.exited.then((code) => code === 0),
+      collect(child.stdout, (text) => {
+        stdout += text;
+      }),
       collect(child.stderr),
-      child.exited,
+    ]).then(([ok]) => ok);
+    const ok = await Promise.race([
+      done,
+      // A process that got away may still hold the output open.
+      stopped.promise
+        .then(() => Promise.race([done, Bun.sleep(500)]))
+        .then(() => false),
     ]);
+    ended = true;
     if (all && !all.endsWith("\n")) output.command("\n", "plain");
-    return { ok: code === 0, code, stdout: stdout.replace(/\n+$/, ""), all };
+    if (signal?.aborted) await stopped.promise;
+    return {
+      ok: ok && !signal?.aborted,
+      stdout: stdout.replace(/\n+$/, ""),
+      all,
+      stopped: signal?.aborted ?? false,
+    };
   } finally {
+    ended = true;
+    signal?.removeEventListener("abort", stop);
+    family?.forget();
     silence.stop();
     running.delete(child.pid);
   }
@@ -65,6 +192,7 @@ export function trackProcessTree(pid: number): () => void {
 }
 
 export function killAllTrees(): void {
+  for (const family of families) family.killIfStopping();
   if (running.size > 0) killTrees(running);
 }
 

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { logEvent, logStep, LogLines, logText, takeLogPath } from "./log.ts";
-import { isNotOk } from "./step.ts";
+import { type Ended, howItEnded } from "./stop.ts";
 import { formatDuration, markdownWriter, oneLine, paint } from "./style.ts";
 import {
   canMoveCursor,
@@ -9,8 +9,10 @@ import {
   showStepEnd,
   showStepFailure,
   showStepStart,
+  showStepStop,
   showToolCall,
   reportWorking,
+  stopLine,
 } from "./terminal.ts";
 
 export type StepOutput = {
@@ -86,9 +88,10 @@ export function showConversation(name: string, beginsAgain?: string): void {
 export async function showStep<T>(
   name: string,
   run: () => T | Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const live = detail === "auto" && canMoveCursor();
-  if (!live && detail !== "quiet") return showFullStep(name, run);
+  if (!live && detail !== "quiet") return showFullStep(name, run, signal);
   const log = takeLogPath();
   if (log) showProgress(`${paint("dim", `Log: ${log}`)}\n`);
   const step = new BriefStep(name);
@@ -97,10 +100,10 @@ export async function showStep<T>(
   else showProgress(`${step.heading()}\n`);
   try {
     const result = await currentStep.run(step, run);
-    finish(step, !isNotOk(result));
+    finish(step, howItEnded({ result }, signal));
     return result;
   } catch (error) {
-    finish(step, false);
+    finish(step, howItEnded({ error }, signal));
     throw error;
   }
 }
@@ -115,17 +118,22 @@ export function abandonSteps(): void {
 async function showFullStep<T>(
   name: string,
   run: () => T | Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   const step = new FullStep(name);
   showStepStart(name);
   try {
     const result = await currentStep.run(step, run);
-    const ok = !isNotOk(result);
-    showStepEnd(name, step.end(ok), ok);
+    const ended = howItEnded({ result }, signal);
+    const ms = step.end(ended);
+    if (ended.how === "stopped") showStepStop(name, ms, ended.reason);
+    else showStepEnd(name, ms, ended.how === "ok");
     return result;
   } catch (error) {
-    step.end(false);
-    showStepFailure(name);
+    const ended = howItEnded({ error }, signal);
+    const ms = step.end(ended);
+    if (ended.how === "stopped") showStepStop(name, ms, ended.reason);
+    else showStepFailure(name);
     throw error;
   }
 }
@@ -160,10 +168,10 @@ class FullStep implements StepOutput {
     this.log.flush();
   }
 
-  end(ok: boolean): number {
+  end(ended: Ended): number {
     this.endProse();
     const took = performance.now() - this.start;
-    logStep(this, [`${ok ? "✓" : "✗"} ${formatDuration(took)}`]);
+    logStep(this, [endLine(ended, formatDuration(took))]);
     return took;
   }
 }
@@ -232,15 +240,18 @@ class BriefStep implements StepOutput {
     ];
   }
 
-  end(ok: boolean): string {
+  end(ended: Ended): string {
     this.endProse();
     const count = this.toolCalls.size;
     const calls = count
       ? ` · ${count} tool ${count > 1 ? "calls" : "call"}`
       : "";
     const rest = this.time() + calls;
+    logStep(this, [endLine(ended, rest)]);
+    if (ended.how === "stopped")
+      return `${stopLine(this.name, `${rest} · stopped: ${ended.reason}`)}\n${this.kept}`;
+    const ok = ended.how === "ok";
     const mark = ok ? "✓" : "✗";
-    logStep(this, [`${mark} ${rest}`]);
     const title = `${mark} ${oneLine(this.name, rest.length + 3)}`;
     return `${paint(ok ? "green" : "red", title)} ${paint("dim", rest)}\n${this.kept}`;
   }
@@ -280,9 +291,14 @@ function redraw(): void {
   showLive([...running].flatMap((step) => step.live(height)));
 }
 
-function finish(step: BriefStep, ok: boolean): void {
+function endLine(ended: Ended, rest: string): string {
+  if (ended.how === "stopped") return `■ ${rest} · stopped: ${ended.reason}`;
+  return `${ended.how === "ok" ? "✓" : "✗"} ${rest}`;
+}
+
+function finish(step: BriefStep, ended: Ended): void {
   if (running.delete(step)) redraw();
-  showProgress(step.end(ok));
+  showProgress(step.end(ended));
 }
 
 function visibleLine(line: string): string {

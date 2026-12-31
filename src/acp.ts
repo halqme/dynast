@@ -10,7 +10,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import { ANSWER_SERVER, isAnswerCall } from "./answer.ts";
 import type { McpServer } from "./index.ts";
-import { trackProcessTree } from "./process.ts";
+import { Family, trackProcessTree } from "./process.ts";
 import { showConversation, type StepOutput, stepOutput } from "./progress.ts";
 import { watchSilence } from "./silence.ts";
 import { type StepConversation, stepConversation } from "./step.ts";
@@ -61,13 +61,19 @@ export type OpenedSession = Session & { wentOn: boolean; why?: string };
 
 class CouldNotGoOn extends Error {}
 
+/** How long an agent may take to end its turn when asked, before its processes are stopped. */
+const CANCEL_MS = 2000;
+
 export async function openSession(
   command: string[],
   events: SessionEvents,
   mcp: Record<string, McpServer> = {},
   cwd = process.cwd(),
   goOn: GoOn = {},
+  /** Stops the agent and all it started. What waits for it then throws the reason of the signal. */
+  signal?: AbortSignal,
 ): Promise<OpenedSession> {
+  signal?.throwIfAborted();
   const child = Bun.spawn(command, {
     stdin: "pipe",
     stdout: "pipe",
@@ -174,10 +180,34 @@ export async function openSession(
   );
   const connection = app.connect(ndJsonStream(toAgent, fromAgent));
   const { agent } = connection;
+  let isClosed = false;
   const close = () => {
+    if (isClosed) return;
+    isClosed = true;
+    signal?.removeEventListener("abort", stop);
+    family?.forget();
     connection.close();
     killAgent();
   };
+
+  const family = signal && new Family(child.pid);
+  const stopped = Promise.withResolvers<never>();
+  stopped.promise.catch(() => {});
+  let turn: Promise<unknown> | undefined;
+  const stop = async () => {
+    if (turn) {
+      cancel();
+      await Promise.race([turn.catch(() => {}), Bun.sleep(CANCEL_MS)]);
+    }
+    await family?.stop();
+    close();
+    stopped.reject(signal?.reason);
+  };
+  signal?.addEventListener("abort", stop, { once: true });
+  const cancel = () =>
+    void agent
+      .notify(methods.agent.session.cancel, { sessionId })
+      .catch(() => {});
   let sessionId: string;
   let wentOn = false;
   let tried = false;
@@ -241,6 +271,7 @@ export async function openSession(
     }
     goOn.opened?.({ sessionId, ...(self !== undefined && { agent: self }) });
   } catch (error) {
+    if (signal?.aborted) return await stopped.promise;
     close();
     if (error instanceof CouldNotGoOn) throw error;
     throw await explain(error);
@@ -250,27 +281,25 @@ export async function openSession(
     wentOn,
     ...(why !== undefined && { why }),
     async prompt(text) {
+      if (signal?.aborted) return await stopped.promise;
       answer = "";
       try {
-        const { stopReason } = await Promise.race([
-          ownFailure.promise,
-          agent.request(methods.agent.session.prompt, {
-            sessionId,
-            prompt: [{ type: "text", text }],
-          }),
-        ]);
+        const asked = agent.request(methods.agent.session.prompt, {
+          sessionId,
+          prompt: [{ type: "text", text }],
+        });
+        turn = asked;
+        const { stopReason } = await Promise.race([ownFailure.promise, asked]);
+        if (signal?.aborted) return await stopped.promise;
         return { stopReason, answer: answer.trim() };
       } catch (error) {
+        if (signal?.aborted) return await stopped.promise;
         if (hasFailed) return await ownFailure.promise;
         close();
         throw await explain(error);
       }
     },
-    cancel() {
-      void agent
-        .notify(methods.agent.session.cancel, { sessionId })
-        .catch(() => {});
-    },
+    cancel,
     close,
   };
 }
@@ -305,11 +334,20 @@ export async function connect(
   request: string,
   mcp: Record<string, McpServer>,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const output = stepOutput();
   const silence = watchSilence();
   try {
-    return await talk(command, request, mcp, cwd, output, silence.alive);
+    return await talk(
+      command,
+      request,
+      mcp,
+      cwd,
+      output,
+      silence.alive,
+      signal,
+    );
   } finally {
     silence.stop();
   }
@@ -322,6 +360,7 @@ async function talk(
   cwd: string,
   output: StepOutput,
   alive: () => void,
+  stop: AbortSignal | undefined,
 ): Promise<string> {
   const events: SessionEvents = {
     alive,
@@ -337,7 +376,7 @@ async function talk(
         `Allow? ${title}`,
         options.map((option) => option.name),
         "permission",
-        signal,
+        { signal, stop },
       );
       return options.find((option) => option.name === chosen)?.optionId;
     },
@@ -356,16 +395,26 @@ async function talk(
     why = `its agent is now “${name}”, not “${before.command}”`;
   else from = before;
   if (why !== undefined) step?.record(null);
-  const opened = (session: EarlierSession) =>
+  let sessionId = "";
+  const opened = (session: EarlierSession) => {
+    sessionId = session.sessionId;
     step?.record({ ...session, command: name });
+  };
   let session: OpenedSession;
   try {
-    session = await openSession(command, events, mcp, cwd, { from, opened });
+    session = await openSession(
+      command,
+      events,
+      mcp,
+      cwd,
+      { from, opened },
+      stop,
+    );
   } catch (error) {
     if (!(error instanceof CouldNotGoOn)) throw error;
     why = error.message;
     step?.record(null);
-    session = await openSession(command, events, mcp, cwd, { opened });
+    session = await openSession(command, events, mcp, cwd, { opened }, stop);
   }
   const { wentOn } = session;
   why = session.why ?? why;
@@ -374,7 +423,12 @@ async function talk(
   let text = request;
   if (wentOn && earlier !== undefined) text = goOnWith(request);
   else if (!wentOn && turns.length > 0) text = tellAgain(turns, request);
+  else if (wentOn) {
+    const untold = turns.slice(knownTo(turns, sessionId));
+    if (untold.length > 0) text = tellStopped(untold, request);
+  }
   try {
+    if (!stop?.aborted) step?.send(sessionId);
     const { stopReason, answer } = await session.prompt(text);
     if (stopReason !== "end_turn")
       throw new Error(`${command.join(" ")} stopped early: ${stopReason}`);
@@ -394,13 +448,40 @@ function goOnWith(request: string): string {
   ].join("\n\n");
 }
 
+/**
+ * How many of the turns the session knows the end of. A request that reached it came with all
+ * that it had not been told, and the session knows what it answered, but not that it was stopped.
+ */
+function knownTo(turns: StepConversation["turns"], session: string): number {
+  let known = 0;
+  turns.forEach(({ sentTo, answer }, at) => {
+    if (sentTo === session) known = at + (answer === undefined ? 0 : 1);
+  });
+  return known;
+}
+
+/** For the session that the stopped requests went to. */
+function tellStopped(stopped: StepConversation["turns"], request: string) {
+  return [
+    "What was asked last in this conversation was stopped before it was done, and its answer is no longer wanted. Do not go on with it unless the request now asks for that. Some of its work may be done or half done: look at what is really there. It was:",
+    ...stopped.map(tellTurn),
+    "The request now:",
+    request,
+  ].join("\n\n");
+}
+
+function tellTurn({ request, answer }: StepConversation["turns"][number]) {
+  const end =
+    answer === undefined
+      ? "<stopped>\nIt was stopped before it was done.\n</stopped>"
+      : `<answered>\n${answer}\n</answered>`;
+  return `<asked>\n${request}\n</asked>\n${end}`;
+}
+
 function tellAgain(turns: StepConversation["turns"], request: string): string {
   return [
     "You take over a conversation from an agent whose session is gone. What was asked and answered so far is below. The files may hold its work, also half-done work on the last request: look at what is really there, and do nothing twice.",
-    ...turns.map(
-      ({ request, answer }) =>
-        `<asked>\n${request}\n</asked>\n<answered>\n${answer}\n</answered>`,
-    ),
+    ...turns.map(tellTurn),
     "The request now:",
     request,
   ].join("\n\n");

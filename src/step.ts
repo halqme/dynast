@@ -3,6 +3,7 @@ import { type Conversation, type Earlier, KeptRun } from "./keep.ts";
 import { logEvent } from "./log.ts";
 import { logChangedRefs, toLoggable } from "./ref.ts";
 import { currentRehearsal, GraphMistake, type StepKind } from "./rehearsal.ts";
+import { howItEnded, requireSignal } from "./stop.ts";
 
 export {
   GraphMistake,
@@ -13,10 +14,16 @@ export {
 
 type Place = { run: KeptRun; key: string };
 
+/**
+ * A request that reached an agent. Without `answer`, it was stopped. `sentTo` is the session that
+ * got it, "" when that is unknown, and undefined when no session was recorded.
+ */
+export type Turn = { request: string; answer?: string; sentTo?: string };
+
 /** The requests that go to one agent in one conversation, step after step. */
 export type Thread = {
   /** What was asked and answered, for a new conversation when the agent lost this one. */
-  readonly turns: { request: string; answer: string }[];
+  readonly turns: Turn[];
   /** The step that it was made in. A step that gives its kept result would leave out its turns. */
   readonly within: number | undefined;
   left?: () => Earlier | undefined;
@@ -26,15 +33,29 @@ type RunRecord = {
   id: number;
   /** The closest step around, or this one. */
   within?: number;
+  stepKey?: string;
   thread?: Thread;
   facts: Record<string, unknown>;
   name?: string;
   kind?: StepKind;
   place?: Place;
   talked?: true;
+  sentTo?: string;
+};
+
+export type StepOptions = {
+  given?: unknown;
+  thread?: Thread;
+  signal?: AbortSignal;
+  /**
+   * Called when the step gave a result or was stopped, also when `dynast resume` gives that again,
+   * with the session that its request reached.
+   */
+  onEnded?(end: { stopped: boolean; sentTo: string | undefined }): void;
 };
 
 const records = new AsyncLocalStorage<RunRecord>();
+const beingStopped = new Set<Promise<unknown>>();
 let lastRunId = 0;
 
 export async function runStep<T>(
@@ -42,28 +63,60 @@ export async function runStep<T>(
   run: () => T | Promise<T>,
   cases: readonly T[] = [],
   kind: StepKind = "step",
-  given?: unknown,
-  thread?: Thread,
+  options: StepOptions = {},
 ): Promise<T> {
+  const { signal } = options;
+  requireSignal(name, signal);
   const rehearsal = currentRehearsal();
-  if (rehearsal) return (await rehearsal.step(name, cases, kind)) as T;
-  const place = placeIn(records.getStore()?.place, kind, name, given);
-  const kept = await place?.run.kept(place.key, name);
-  if (kept && thread && place) thread.left = () => place.run.leftBy(place.key);
+  if (rehearsal) return (await rehearsal.step(name, cases, kind, signal)) as T;
+  const running = runForReal(name, run, kind, options);
+  if (!signal) return running;
+  const wait = () => {
+    const ended = running.then(
+      () => {},
+      () => {},
+    );
+    beingStopped.add(ended);
+    void ended.then(() => beingStopped.delete(ended));
+  };
+  signal.addEventListener("abort", wait, { once: true });
+  if (signal.aborted) wait();
+  return running.finally(() => signal.removeEventListener("abort", wait));
+}
+
+async function runForReal<T>(
+  name: string,
+  run: () => T | Promise<T>,
+  kind: StepKind,
+  { given, thread, signal, onEnded }: StepOptions,
+): Promise<T> {
+  const outer = records.getStore();
+  const place = placeIn(outer?.place, kind, name, given);
+  const kept = await place?.run.kept(place.key, name, signal);
+  if (kept && thread && place) {
+    const before = kept.stopped ? thread.left : undefined;
+    thread.left = () => place.run.leftBy(place.key) ?? before?.();
+  }
+  if (kept && place && (kept.stopped || !("error" in kept))) {
+    const session = place.run.leftBy(place.key);
+    const sentTo = session && ("lost" in session ? "" : session.sessionId);
+    onEnded?.({ stopped: kept.stopped, sentTo });
+  }
   if (kept && "error" in kept) throw kept.error;
   if (kept) return kept.result as T;
   const id = ++lastRunId;
   const record: RunRecord = {
     id,
     within: id,
+    stepKey: place?.key,
     facts: {},
     name,
     kind,
     place,
     thread,
   };
-  const parent = records.getStore()?.id;
-  place?.run.stepStarted(place.key, name, kind);
+  const parent = outer?.id;
+  place?.run.stepStarted(place.key, name, kind, outer?.stepKey);
   logChangedRefs("step start", record.id);
   logEvent({
     event: "step start",
@@ -87,13 +140,23 @@ export async function runStep<T>(
   };
   try {
     const result = await records.run(record, run);
-    await place?.run.stepEnded(place.key, name, { result });
-    end(!isNotOk(result), kind === "ask" ? { answer: result } : {});
+    const ended = howItEnded({ result }, signal);
+    const by = ended.how === "stopped" ? ended.by : undefined;
+    await place?.run.stepEnded(place.key, name, { result }, by);
+    onEnded?.({ stopped: by !== undefined, sentTo: record.sentTo });
+    end(ended.how === "ok", {
+      ...(kind === "ask" && { answer: result }),
+      ...(ended.how === "stopped" && { stopped: ended.reason }),
+    });
     return result;
   } catch (error) {
-    await place?.run.stepEnded(place.key, name, { error });
+    const ended = howItEnded({ error }, signal);
+    const by = ended.how === "stopped" ? ended.by : undefined;
+    if (by !== undefined) onEnded?.({ stopped: true, sentTo: record.sentTo });
+    await place?.run.stepEnded(place.key, name, { error }, by);
     end(false, {
       error: error instanceof Error ? error.message : String(error),
+      ...(ended.how === "stopped" && { stopped: ended.reason }),
     });
     throw error;
   }
@@ -139,6 +202,7 @@ export async function runAndLogGraph<T>(
   const record: RunRecord = {
     id: ++lastRunId,
     within: outer?.within,
+    stepKey: outer?.stepKey,
     facts: {},
     place,
   };
@@ -151,7 +215,9 @@ export async function runAndLogGraph<T>(
     args: args.map(toLoggable),
   });
   const start = performance.now();
-  const end = (ok: boolean) => {
+  const end = async (ok: boolean) => {
+    // The graph may go on as soon as it aborts a signal, but the run is not over before the stop is.
+    if (!outer) await Promise.all(beingStopped);
     logChangedRefs("graph end");
     logEvent({
       event: "graph end",
@@ -163,11 +229,11 @@ export async function runAndLogGraph<T>(
   };
   try {
     const result = await records.run(record, run);
-    end(true);
+    await end(true);
     if (!outer) place?.run.graphEnded(true);
     return result;
   } catch (error) {
-    end(false);
+    await end(false);
     if (!outer) place?.run.graphEnded(false, error);
     throw error;
   }
@@ -218,6 +284,8 @@ export type StepConversation = {
   left: Earlier | undefined;
   turns: Thread["turns"];
   record(session: Conversation | null): void;
+  /** The request goes to the agent in this session now. */
+  send(session: string): void;
 };
 
 export function stepConversation(): StepConversation | undefined {
@@ -235,6 +303,9 @@ export function stepConversation(): StepConversation | undefined {
       place.run.conversationOpened(place.key, session);
       if (thread && session) thread.left = () => session;
     },
+    send: (session) => {
+      record.sentTo = session;
+    },
   };
 }
 
@@ -247,13 +318,4 @@ export function currentStep(): { id: number; name: string } | undefined {
   return record?.name === undefined
     ? undefined
     : { id: record.id, name: record.name };
-}
-
-export function isNotOk(result: unknown): boolean {
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    "ok" in result &&
-    result.ok === false
-  );
 }

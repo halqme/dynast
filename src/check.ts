@@ -8,6 +8,7 @@ import {
 } from "./flowchart.ts";
 import { GraphMistake, rehearseWith, type StepKind } from "./rehearsal.ts";
 import { subgraphName } from "./step.ts";
+import { STOPPED_EXAMPLE } from "./stop.ts";
 
 export type Graph = (...args: string[]) => unknown;
 
@@ -22,7 +23,10 @@ type Visit = {
   choice: number;
   /** Whether the checker may make it throw. `sh` reports a failing command in its result. */
   canFail: boolean;
+  /** Whether it has a signal, and so may throw the reason of that. */
+  canStop: boolean;
   failed?: true;
+  stopped?: true;
   nth: number;
   /** The box of the graph whose run holds this visit. */
   within?: Visit;
@@ -40,14 +44,14 @@ type Exit = {
   frame: FrameName;
   last: Source[];
   stopped?: string;
-  failed?: MadeUpFailure;
+  failed?: MadeUp;
 };
 type Trace = {
   visits: (Visit & { from: Source[] })[];
   exits: Exit[];
   ending: Ending;
   /** The failure that the checker made, which nothing caught. */
-  escaped?: MadeUpFailure;
+  escaped?: MadeUp;
   last: Source[];
 };
 type World = { now: number; random: number };
@@ -61,6 +65,9 @@ type Frame = {
   parent?: Frame;
   seen: Map<string, number>;
 };
+
+/** The reasons of `AbortSignal.timeout` and of `abort()`, which a graph may tell apart by name. */
+const STOPS = ["TimeoutError", "AbortError"];
 
 const MAX_STEPS = 60;
 const WORLDS: [World, World] = [
@@ -141,10 +148,12 @@ async function explore(graph: Graph, name: string) {
       answer = describeCase(labeled.cases, labeled.choice);
     }
     const nth = source === "entry" ? 1 : source.nth;
+    const stopped = source !== "entry" && source.stopped;
     const key = JSON.stringify([frame, from, answer, returned, to, failed]);
     const known = edges.get(key);
     if (known) {
       known.nth = Math.min(known.nth, nth);
+      if (!stopped) delete known.stopped;
       return false;
     }
     edges.set(key, {
@@ -155,6 +164,7 @@ async function explore(graph: Graph, name: string) {
       nth,
       returned,
       ...(failed && { failed }),
+      ...(stopped && { stopped }),
     });
     return true;
   };
@@ -190,14 +200,17 @@ async function explore(graph: Graph, name: string) {
       for (const from of visit.from) {
         isNew = addEdge(visit.frame, from, boxFor(visit)) || isNew;
       }
-      const count = failChoice(visit) + (visit.canFail ? 1 : 0);
+      const count = failChoice(visit) + waysToFail(visit);
       for (let index = 0; index < count; index++) {
         const key = JSON.stringify([visit.frame, visit.name, index]);
         const isNewChoice = !seenChoices.has(key);
         seenChoices.add(key);
         // Failing at every visit is how a retry loop is followed, but it only cuts short the
         // paths of a step whose failure nothing catches.
-        if (index !== failChoice(visit) || (visit.failed && caught.has(visit)))
+        if (
+          index < failChoice(visit) ||
+          (visit.failed && index === visit.choice && caught.has(visit))
+        )
           choices.set(key, { frame: visit.frame, name: visit.name, index });
         const prefix = [...taken.slice(0, i), index];
         const known = prefix.join();
@@ -363,14 +376,16 @@ async function rehearseAlone(
   const top = newFrame(EXPORTED_FRAME);
   const timesAsked = new Map<string, number>();
   let ending: Ending | undefined;
-  let escaped: MadeUpFailure | undefined;
+  let escaped: MadeUp | undefined;
+  /** By the error, or by whatever else the graph gave `abort` as the reason. */
+  const madeUp = new Map<unknown, MadeUp>();
   const never = () => new Promise<never>(() => {});
 
   const visitUnlessEnded = (
     kind: VisitKind,
     name: string,
     cases: readonly unknown[],
-    canFail: boolean,
+    { canFail, canStop }: Pick<Visit, "canFail" | "canStop">,
     choose: () => number,
   ) => {
     const frame = frames.getStore() ?? top;
@@ -388,7 +403,8 @@ async function rehearseAlone(
     const nth = (frame.seen.get(seenKey) ?? 0) + 1;
     frame.seen.set(seenKey, nth);
     const choice = choose();
-    const failed = canFail && choice === failChoice({ cases });
+    const way = choice - failChoice({ cases });
+    const failed = way >= 0 && way < waysToFail({ canFail, canStop });
     const made: Trace["visits"][number] = {
       kind,
       name,
@@ -396,7 +412,9 @@ async function rehearseAlone(
       cases,
       choice: failed || choice < cases.length ? choice : 0,
       canFail,
+      canStop,
       ...(failed && { failed }),
+      ...(failed && way > 0 && { stopped: true }),
       nth,
       within: frame.box,
       from: frame.sources,
@@ -406,7 +424,12 @@ async function rehearseAlone(
   };
 
   const rehearsal = {
-    step(name: string, cases: readonly unknown[], stepKind: StepKind) {
+    step(
+      name: string,
+      cases: readonly unknown[],
+      stepKind: StepKind,
+      signal: AbortSignal | undefined,
+    ) {
       const index = visits.length;
       const frameName = frames.getStore()?.name ?? EXPORTED_FRAME;
       const kind =
@@ -415,7 +438,9 @@ async function rehearseAlone(
           : stepKind === "decide"
             ? "decision"
             : "step";
-      const at = visitUnlessEnded(kind, name, cases, stepKind !== "sh", () => {
+      const canFail = stepKind !== "sh";
+      const may = { canFail, canStop: canFail && signal !== undefined };
+      const at = visitUnlessEnded(kind, name, cases, may, () => {
         let usual = 0;
         if (plan.advanceRepeatedQuestions && kind === "question") {
           // Counted across the runs of a graph, because a loop outside it starts it afresh.
@@ -438,14 +463,24 @@ async function rehearseAlone(
         visit: made,
         finish: () => {
           frame.completed.push(made);
-          if (made.failed) reject(new MadeUpFailure(name, visits.length));
-          else resolve(structuredClone(cases[made.choice]));
+          if (made.failed) {
+            const stop = STOPS[made.choice - failChoice(made) - 1];
+            const error =
+              stop === undefined
+                ? new Error(`"${name}" failed`)
+                : stop === "AbortError" && signal?.aborted
+                  ? signal.reason
+                  : new DOMException(`"${name}" was stopped`, stop);
+            if (!madeUp.has(error))
+              madeUp.set(error, { visitsBefore: visits.length });
+            reject(error);
+          } else resolve(structuredClone(cases[made.choice]));
         },
       });
       return promise;
     },
     async graph<T>(name: string, run: () => T | Promise<T>): Promise<T> {
-      const at = visitUnlessEnded("graph", name, [], false, () => 0);
+      const at = visitUnlessEnded("graph", name, [], NEVER_FAILS, () => 0);
       if (!at) return never();
       const { frame, made } = at;
       const inner = newFrame(name, made, frame);
@@ -459,8 +494,9 @@ async function rehearseAlone(
         return result;
       } catch (error) {
         const ended = failure(error);
-        if (error instanceof MadeUpFailure) {
-          exits.push({ frame: name, last: lastOf(), failed: error });
+        const failed = madeUp.get(error);
+        if (failed) {
+          exits.push({ frame: name, last: lastOf(), failed });
           made.failed = true;
         } else if (ended.kind === "stopped")
           exits.push({ frame: name, last: lastOf(), stopped: ended.reason });
@@ -481,10 +517,11 @@ async function rehearseAlone(
           unawaited: pending.map(({ visit }) => visit.name),
         }),
       (error) => {
-        if (!(error instanceof MadeUpFailure)) ending ??= failure(error);
+        const failed = madeUp.get(error);
+        if (!failed) ending ??= failure(error);
         else if (!ending) {
           ending = { kind: "escaped" };
-          escaped = error;
+          escaped = failed;
         }
       },
     );
@@ -510,18 +547,23 @@ async function rehearseAlone(
   };
 }
 
-/** How the checker makes a step throw, so that what catches it is followed. */
-class MadeUpFailure extends Error {
-  constructor(
-    name: string,
-    /** How many steps had started when it was thrown. */
-    readonly visitsBefore: number,
-  ) {
-    super(`"${name}" failed`);
-  }
+/** A failure that the checker made a step throw, so that what catches it is followed. */
+type MadeUp = {
+  /** How many steps had started when it was thrown. */
+  visitsBefore: number;
+};
+
+const NEVER_FAILS = { canFail: false, canStop: false };
+
+/** Each has a choice of its own, after the cases. */
+function waysToFail({
+  canFail,
+  canStop,
+}: Pick<Visit, "canFail" | "canStop">): number {
+  return (canFail ? 1 : 0) + (canStop ? STOPS.length : 0);
 }
 
-/** The choice that makes a step fail, after its cases. */
+/** The first choice that makes a step fail, after its cases. */
 function failChoice({ cases }: { cases: readonly unknown[] }): number {
   return Math.max(cases.length, 1);
 }
@@ -570,6 +612,7 @@ function boxFor({ kind, name }: Visit): FlowNode {
 function describeCase(cases: readonly unknown[], choice: number): string {
   const value = cases[choice];
   if (cases.length < 2) return "";
+  if (value === STOPPED_EXAMPLE) return "stopped";
   if (typeof value !== "object" || value === null) return String(value);
   const differing = Object.entries(value).filter(([field, one]) =>
     cases.some(

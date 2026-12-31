@@ -32,9 +32,16 @@ import {
   requireSameStep,
   runStep,
   type StepKind,
+  type StepOptions,
   type Thread,
 } from "./step.ts";
-import { question, showStepFailure } from "./terminal.ts";
+import {
+  howItEnded,
+  leaveWhenStopped,
+  STOPPED_EXAMPLE,
+  unlessStopped,
+} from "./stop.ts";
+import { question, showStepFailure, showStepStop } from "./terminal.ts";
 
 /**
  * An MCP server for an agent. One with `url` is reached over HTTP. One with `command` is started
@@ -48,12 +55,18 @@ export type McpServer =
  * What a step gives its agent besides the request: its MCP servers, and the absolute path of the
  * folder it works in.
  */
-export type Tools = { mcp: Record<string, McpServer>; cwd: string };
+export type Tools = {
+  mcp: Record<string, McpServer>;
+  cwd: string;
+  /** The signal of the step, when it has one. */
+  signal?: AbortSignal;
+};
 
 /**
  * Starts an agent. Takes a request and returns the answer. Throws on failure.
  * `tools` holds the MCP servers that the step names, and the folder to work in. A Launch you
- * write may ignore them.
+ * write may ignore them. When `tools.signal` is aborted, the step ends at once, and what a Launch
+ * of your own has started goes on unless it stops that itself.
  */
 export type Launch = (ask: string, tools?: Tools) => Promise<string>;
 
@@ -91,7 +104,16 @@ export type AgentOptions = {
    * Without it, that folder.
    */
   cwd?: string;
+  /**
+   * Stops the step when it is aborted, such as `AbortSignal.timeout(ms)` or the `signal` of an
+   * `AbortController`. The step throws the reason of the signal, once no process of it is left.
+   * A signal that is aborted before the step begins starts nothing.
+   */
+  signal?: AbortSignal;
 };
+
+/** The options of `sh` and `ask`. */
+export type SignalOptions = Pick<AgentOptions, "signal">;
 
 /**
  * Makes a graph that a larger graph can hold, and that runs alone when it is exported.
@@ -113,6 +135,7 @@ export function graph<A extends unknown[], R>(
  *
  * Put outside effects and changing values, such as the time, inside `run`.
  * Keep `name` constant. Steps with the same name share a box.
+ * It takes no `signal`, as only `run` can stop what it does.
  *
  * @param cases Example results. `dynast check` uses them to follow each branch.
  */
@@ -130,9 +153,13 @@ function stepOf<T>(
   run: () => T | Promise<T>,
   cases: T[] | undefined,
   given: Record<string, unknown>,
-  thread?: Thread,
+  options: Omit<StepOptions, "given"> = {},
 ): Promise<T> {
-  return runStep(name, () => showStep(name, run), cases, kind, given, thread);
+  const { signal } = options;
+  return runStep(name, () => showStep(name, run, signal), cases, kind, {
+    ...options,
+    given,
+  });
 }
 
 /**
@@ -165,34 +192,40 @@ export async function agent(
 }
 
 /** The options of one request in a conversation. The rest belong to the conversation. */
-type TurnOptions = { fields?: Record<string, string> };
+type TurnOptions = SignalOptions & { fields?: Record<string, string> };
 type AskOptions = AgentOptions & TurnOptions;
 
 export type Conversation = {
   /**
    * Asks the agent of this conversation, which remembers what was said in it before. One box in
-   * the chart, as a step of `agent` is. Await each one before the next.
+   * the chart, as a step of `agent` is. Await each one before the next. After one that `signal`
+   * stopped, the next goes on in the same conversation, and tells the agent of the stop once.
    */
   agent<const F extends string>(
     name: string,
     ask: string,
-    options: { fields: Record<F, string> },
+    options: SignalOptions & { fields: Record<F, string> },
   ): Promise<Record<F, string>>;
-  agent(name: string, ask: string): Promise<string>;
+  agent(name: string, ask: string, options?: SignalOptions): Promise<string>;
 };
 
 /**
  * Opens a conversation for several steps with one agent, such as to look into a request and then do
- * it, so that the agent need not read everything again. Takes the options of `agent`, without `fields`.
+ * it, so that the agent need not read everything again. Takes the options of `agent`, without `fields`
+ * and `signal`, which each request takes.
  * Call it inside a graph. It needs an ACP agent, and starts none until the first request.
  *
  * Give a step that judges the work an agent of its own, as this one would judge itself.
  */
 export function conversation(
-  options: Launch | AgentOptions = {},
+  options: Launch | Omit<AgentOptions, "signal"> = {},
 ): Conversation {
   const shared: AgentOptions =
     typeof options === "function" ? { launch: options } : options;
+  if (shared.signal)
+    throw new GraphMistake(
+      "conversation takes no signal. Give it to each request in it, such as talk.agent(name, request, { signal })",
+    );
   if (shared.launch && !launchCommands.has(shared.launch))
     throw new GraphMistake(
       "A conversation needs a launch made with acp, as only such an agent can go on with one",
@@ -210,7 +243,7 @@ export function conversation(
       return await askAgent(
         name,
         ask,
-        { ...shared, fields: turn.fields },
+        { ...shared, fields: turn.fields, signal: turn.signal },
         thread,
       );
     } finally {
@@ -226,7 +259,7 @@ async function askAgent(
   options: AskOptions,
   thread?: Thread,
 ): Promise<string | Record<string, string>> {
-  const { role, launch, mcp = {}, skills = [], cwd, fields } = options;
+  const { role, launch, mcp = {}, skills = [], cwd, fields, signal } = options;
   if (launch) {
     if (role !== undefined) requireRole(role);
   } else requireAcpRole(role);
@@ -240,15 +273,35 @@ async function askAgent(
     mcp,
     cwd,
     fields,
-    // Another answer earlier in the conversation makes this another request.
-    ...(thread && { turns: [...turns] }),
+    // Another answer earlier in the conversation makes this another request. The session it went
+    // to does not, and a record from before sessions were noted still knows the step.
+    ...(thread && {
+      turns: turns.map(({ request, answer }) =>
+        answer === undefined ? { request } : { request, answer },
+      ),
+    }),
   };
+  let sentTo: string | undefined;
+  const stepOptions: Omit<StepOptions, "given"> = {
+    thread,
+    signal,
+    onEnded(end) {
+      sentTo = end.sentTo;
+      // A request stopped before it reached an agent was never part of the conversation.
+      if (end.stopped && sentTo !== undefined)
+        thread?.turns.push({ request, sentTo });
+    },
+  };
+  const stoppable =
+    <T>(run: () => Promise<T>) =>
+    () =>
+      unlessStopped(signal, run);
   const chooseLaunch = () => {
     const chosen = launch
       ? { command: launchCommands.get(launch), from: "launch" as const }
       : chooseAcpAgent(role);
     if (thread) noteStep("turn", { turn: turns.length + 1 });
-    return useLaunch(role, launch, chosen, cwd);
+    return useLaunch(role, launch, chosen, cwd, signal);
   };
   if (fields) {
     requireFreeAnswerServer(mcp, "fields");
@@ -258,7 +311,7 @@ async function askAgent(
     const answer = await stepOf(
       "agent",
       name,
-      async () => {
+      stoppable(async () => {
         const launcher = chooseLaunch();
         const answer = await askForFields(fields, request, (request, server) =>
           launcher(request, { ...mcp, [ANSWER_SERVER]: server }),
@@ -269,28 +322,28 @@ async function askAgent(
         output.endProse();
         keepAnswer(text);
         return answer;
-      },
+      }),
       [example],
       given,
-      thread,
+      stepOptions,
     );
-    thread?.turns.push({ request, answer: fieldsAsText(answer) });
+    thread?.turns.push({ request, answer: fieldsAsText(answer), sentTo });
     return answer;
   }
   const answer = await stepOf(
     "agent",
     name,
-    async () => {
+    stoppable(async () => {
       const launcher = chooseLaunch();
       const answer = await launcher(request, mcp);
       keepAnswer(answer);
       return answer;
-    },
+    }),
     [""],
     given,
-    thread,
+    stepOptions,
   );
-  thread?.turns.push({ request, answer });
+  thread?.turns.push({ request, answer, sentTo });
   return answer;
 }
 
@@ -305,6 +358,7 @@ function useLaunch(
   launch: Launch | undefined,
   chosen: { command?: string; from: AgentSource },
   cwd: string | undefined,
+  signal: AbortSignal | undefined,
 ): (request: string, mcp: Record<string, McpServer>) => Promise<string> {
   const folder = folderFor(cwd, "the agent");
   noteStep("agent", {
@@ -314,7 +368,16 @@ function useLaunch(
     cwd: folder,
   });
   const start = launch ?? acp(chosen.command as string);
-  return (request, mcp) => start(request, { mcp, cwd: folder });
+  // One made with acp ends only when its processes have.
+  const isAcp = launchCommands.has(start);
+  return (request, mcp) => {
+    const answer = start(request, {
+      mcp,
+      cwd: folder,
+      ...(signal && { signal }),
+    });
+    return isAcp ? answer : leaveWhenStopped(signal, answer);
+  };
 }
 
 function requireFreeAnswerServer(
@@ -357,6 +420,7 @@ export async function decide<const T extends string>(
     mcp = {},
     skills = [],
     cwd,
+    signal,
   }: DecideOptions = typeof options === "function" || isDecisionModel(options)
     ? { launch: options }
     : options;
@@ -371,72 +435,79 @@ export async function decide<const T extends string>(
   return stepOf(
     "decide",
     name,
-    async () => {
-      const chosen =
-        launch === undefined
-          ? chooseAgentOrModel(role)
-          : isDecisionModel(launch)
-            ? { model: launch, from: "launch" as const }
-            : { command: launchCommands.get(launch), from: "launch" as const };
-      const output = stepOutput();
-      if ("model" in chosen) {
-        noteStep("agent", {
-          role: role ?? (launch ? null : "default"),
-          agent: null,
-          model: chosen.model.model,
-          from: chosen.from,
-        });
-        const { choice, confidence, probabilities } = await decideWith(
-          chosen.model,
-          name,
-          ask,
-          choices,
+    () =>
+      unlessStopped(signal, async () => {
+        const chosen =
+          launch === undefined
+            ? chooseAgentOrModel(role)
+            : isDecisionModel(launch)
+              ? { model: launch, from: "launch" as const }
+              : {
+                  command: launchCommands.get(launch),
+                  from: "launch" as const,
+                };
+        const output = stepOutput();
+        if ("model" in chosen) {
+          noteStep("agent", {
+            role: role ?? (launch ? null : "default"),
+            agent: null,
+            model: chosen.model.model,
+            from: chosen.from,
+          });
+          const { choice, confidence, probabilities } = await decideWith(
+            chosen.model,
+            name,
+            ask,
+            choices,
+            signal,
+          );
+          noteStep("decision", {
+            choice,
+            reason: null,
+            confidence,
+            probabilities,
+          });
+          const text =
+            confidence === undefined
+              ? choice
+              : `${choice} (confidence ${confidence.toFixed(2)})`;
+          output.prose(text);
+          output.endProse();
+          keepAnswer(text);
+          return choice as T;
+        }
+        const launcher = useLaunch(
+          role,
+          launch as Launch | undefined,
+          chosen,
+          cwd,
+          signal,
         );
-        noteStep("decision", {
-          choice,
-          reason: null,
-          confidence,
-          probabilities,
-        });
-        const text =
-          confidence === undefined
-            ? choice
-            : `${choice} (confidence ${confidence.toFixed(2)})`;
+        const { choice, reason } = await askForFields(
+          {
+            choice: {
+              description: "Exactly one of the choices, as written",
+              choices,
+            },
+            reason: {
+              description: "Why, in one or two short sentences",
+              mayBeEmpty: false,
+            },
+          },
+          `${request}\n\nDecide: ${name}\nChoose exactly one of these, and say briefly why:\n${choices.map((choice) => `- ${choice}`).join("\n")}`,
+          (request, server) =>
+            launcher(request, { ...mcp, [ANSWER_SERVER]: server }),
+        );
+        noteStep("decision", { choice, reason });
+        const text = `${choice}: ${reason}`;
         output.prose(text);
         output.endProse();
         keepAnswer(text);
         return choice as T;
-      }
-      const launcher = useLaunch(
-        role,
-        launch as Launch | undefined,
-        chosen,
-        cwd,
-      );
-      const { choice, reason } = await askForFields(
-        {
-          choice: {
-            description: "Exactly one of the choices, as written",
-            choices,
-          },
-          reason: {
-            description: "Why, in one or two short sentences",
-            mayBeEmpty: false,
-          },
-        },
-        `${request}\n\nDecide: ${name}\nChoose exactly one of these, and say briefly why:\n${choices.map((choice) => `- ${choice}`).join("\n")}`,
-        (request, server) =>
-          launcher(request, { ...mcp, [ANSWER_SERVER]: server }),
-      );
-      noteStep("decision", { choice, reason });
-      const text = `${choice}: ${reason}`;
-      output.prose(text);
-      output.endProse();
-      keepAnswer(text);
-      return choice as T;
-    },
+      }),
     [...choices],
     { request, choices, role, skills, mcp, cwd },
+    { signal },
   );
 }
 
@@ -451,24 +522,35 @@ export function decisionModel(options: DecisionModelOptions): DecisionModel {
 /**
  * Runs a command with `sh -c`. Reports failure in `ok` instead of throwing.
  * `out` holds stdout and stderr together, without trailing newlines.
+ *
+ * When `signal` stops it, it does not throw either. The result is then `ok: false` with
+ * `stopped: true`, and what the command printed until then, once no process of it is left.
  */
-export function sh(command: string): Promise<{ ok: boolean; out: string }> {
-  return stepOf(
+export function sh(
+  command: string,
+  { signal }: SignalOptions = {},
+): Promise<{ ok: boolean; out: string; stopped?: true }> {
+  return stepOf<{ ok: boolean; out: string; stopped?: true }>(
     "sh",
     command,
     async () => {
-      const { ok, stdout } = await streamAndCollect(
+      if (signal?.aborted) return { ...STOPPED_EXAMPLE };
+      const { ok, stdout, stopped } = await streamAndCollect(
         ["sh", "-c", `exec 2>&1\n${command}`],
         "dim",
+        {},
+        signal,
       );
       if (!ok) keepFailureTail(stdout);
-      return { ok, out: stdout };
+      return { ok, out: stdout, ...(stopped && { stopped }) };
     },
     [
       { ok: true, out: "" },
       { ok: false, out: "" },
+      ...(signal ? [STOPPED_EXAMPLE] : []),
     ],
     { command },
+    { signal },
   );
 }
 
@@ -479,34 +561,51 @@ export function sh(command: string): Promise<{ ok: boolean; out: string }> {
  *
  * @param field Adds a last row where the person can write another answer, and says what to write.
  * The result is then a choice or their text, never empty. `dynast check` uses `field` as an example of it.
+ *
+ * With `signal`, which comes last, the question is taken back when the signal is aborted, also
+ * while it waits behind another one, and `ask` throws the reason of the signal.
  */
 export function ask<const T extends string>(
   text: string,
   choices: T[],
+  options?: SignalOptions,
 ): Promise<T>;
 export function ask(
   text: string,
   choices: string[],
   field: string,
+  options?: SignalOptions,
 ): Promise<string>;
 export function ask(
   text: string,
   choices: string[],
-  field?: string,
+  fieldOrOptions?: string | SignalOptions,
+  options: SignalOptions = {},
 ): Promise<string> {
+  const field = typeof fieldOrOptions === "string" ? fieldOrOptions : undefined;
+  const { signal } =
+    typeof fieldOrOptions === "object" ? fieldOrOptions : options;
   return runStep(
     text,
     async () => {
+      const start = performance.now();
       try {
-        return await question(text, choices, "question", undefined, field);
+        const answer = await unlessStopped(signal, () =>
+          question(text, choices, "question", { stop: signal }, field),
+        );
+        if (answer === undefined) throw signal?.reason;
+        return answer;
       } catch (error) {
-        showStepFailure(text);
+        const ended = howItEnded({ error }, signal);
+        if (ended.how === "stopped")
+          showStepStop(text, performance.now() - start, ended.reason);
+        else showStepFailure(text);
         throw error;
       }
     },
     field === undefined ? choices : [...choices, field],
     "ask",
-    { choices, field },
+    { given: { choices, field }, signal },
   );
 }
 
@@ -522,6 +621,7 @@ export function acp(command: string): Launch {
       request,
       tools?.mcp ?? {},
       tools?.cwd ?? process.cwd(),
+      tools?.signal,
     );
   launchCommands.set(launch, command.trim());
   return launch;

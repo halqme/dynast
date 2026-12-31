@@ -11,6 +11,8 @@ export type Edge = {
   to: FlowNode;
   nth: number;
   failed?: boolean;
+  /** Only when it takes a stop by a signal, and no other failure. */
+  stopped?: boolean;
 };
 
 type Arrow = {
@@ -19,6 +21,7 @@ type Arrow = {
   to: FlowNode;
   nth: number;
   failed?: boolean;
+  stopped?: boolean;
   answers: Set<string>;
 };
 
@@ -90,14 +93,15 @@ function framesOf(edges: Edge[]): string[] {
 
 function joinArrows(edges: Edge[]): Arrow[] {
   const arrows = new Map<string, Arrow>();
-  for (const { frame, from, to, nth, answer, failed } of edges) {
-    const key = JSON.stringify([frame, from, to, nth, failed]);
+  for (const { frame, from, to, nth, answer, failed, stopped } of edges) {
+    const key = JSON.stringify([frame, from, to, nth, failed, stopped]);
     const arrow = arrows.get(key) ?? {
       frame,
       from,
       to,
       nth,
       failed,
+      stopped,
       answers: new Set(),
     };
     arrows.set(key, arrow);
@@ -140,9 +144,9 @@ class Ids {
   }
 }
 
-function line({ answers, nth, failed }: Arrow): string {
+function line({ answers, nth, failed, stopped }: Arrow): string {
   const label = [
-    failed ? "fails" : joinAnswers([...answers]),
+    stopped ? "stopped" : failed ? "fails" : joinAnswers([...answers]),
     nth > 1 ? `(visit ${nth})` : "",
   ]
     .filter(Boolean)

@@ -126,12 +126,29 @@ The reviewer gets the original request, or it could not notice missing work. The
 
 - **Bound every loop that an agent drives,** and throw a message that says what still fails. Two to five attempts is usual, because an agent that failed three times on the same output rarely succeeds on the tenth. A loop that a person can leave needs no bound.
 - **`dynast resume` goes on with a run that was cut off,** and the graph needs nothing for it. It runs the graph again from the start, and each step that had finished gives its kept result instead of running. The code between steps runs again, so keep outside effects inside steps. A step is known by its name, kind, place, and what it was given, and for `step` by the source of its function, not by the values that function reads from around it. A result that does not come back exactly, such as an instance of a class or a `Buffer`, is made again, so return plain data, `Date`s, and `Map`s. An `agent` or `decide` step that was cut off, or whose failure stopped the graph, goes on with its agent's own conversation when the agent can, and is asked to check its half-done work. Before the first step that runs, the person is asked about files that are not as the last finished step left them. `dynast-reference` lists the limits.
-- **A failure that the graph catches is a dotted arrow labeled `fails`.** The checker makes each step but `sh` throw, and follows the graph wherever it goes on, through `try`, `.catch()`, or `Promise.allSettled`, so the steps after it are checked too. A failure that nothing catches is not drawn, except from steps that ran before it left, such as in a `finally`, which end at `Fails`. Often it is better not to catch: stopping is the right end for a graph that cannot continue.
+- **A failure that the graph catches is a dotted arrow labeled `fails`.** The checker makes each step but `sh` throw, and follows the graph wherever it goes on, through `try`, `.catch()`, or `Promise.allSettled`, so the steps after it are checked too. A way that only a stop by a `signal` takes is labeled `stopped`. A failure that nothing catches is not drawn, except from steps that ran before it left, such as in a `finally`, which end at `Fails`. Often it is better not to catch: stopping is the right end for a graph that cannot continue.
 
 ### Parallel work
 
 - **Steps in `Promise.all` share the working directory.** Reading together is safe. Writers need separate places, such as a git worktree each, given to each agent as `cwd`, and a step that joins the results. The graph makes and removes the worktrees, and `sh` reaches one with `cd`.
-- **One failure ends all of them.** When a step in `Promise.all` throws and nothing catches it, Dynast stops the other steps and exits.
+- **One failure ends all of them.** When a step in `Promise.all` throws and nothing catches it, Dynast stops the other steps and exits. When something catches it, the others go on, changing files and using tokens, until you stop them through their `signal`.
+- **Stop what is no longer wanted.** A `Promise.race` against a timer moves the graph on, but the step that lost goes on. Give the step a `signal` instead, which `agent`, `talk.agent`, `decide`, `sh`, and `ask` take. A time limit is `sh("bun test", { signal: AbortSignal.timeout(600_000) })`. To take the first and stop the rest:
+
+  ```ts
+  const rest = new AbortController();
+  const { signal } = rest;
+  const tries = [
+    agent("Try one way", request, { cwd: one, signal }),
+    agent("Try another way", request, { cwd: other, signal }),
+  ];
+  const first = await Promise.any(tries);
+  rest.abort();
+  await Promise.allSettled(tries);
+  ```
+
+  Wait for the stopped steps, as above, before you touch their files: only then has everything they started ended. Their half-done work stays in the files.
+
+- **Branch on what the stopped step gave, not on `signal.aborted`.** A stopped `sh` returns `stopped: true`, and the others throw, with the `name` `"TimeoutError"` or `"AbortError"`. `dynast resume` gives those again, and the checker follows both. `signal.aborted` may be another value in a resume, which then takes another way, and in the checker it shows no branch.
 
 ### People and cost
 

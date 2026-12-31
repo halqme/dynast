@@ -61,6 +61,8 @@ The files are recorded as git.snapshot does, so every run stores untracked files
 repository's object database. Files that hold secrets belong in .gitignore.
 Silence: an agent or sh step with no sign of life for 5 minutes is shown once and logged, and keeps
 running. DYNAST_SILENT_AFTER sets the seconds, and 0 turns it off.
+Stopped: ■ marks a step that the graph stopped through its signal, such as AbortSignal.timeout(ms).
+It did not fail, and nothing that it started still runs.
 When output is shortened, the first step prints the path of output.log. Dynast does not delete old logs.
 Exit code: 0 when the graph ends, 1 when it throws. From the box, 0 when you leave it.
 Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds
@@ -81,6 +83,8 @@ For a run that was cut off: a crash, Ctrl+C, a closed terminal, or a step that f
 Runs the same graph again from its start, with the same arguments, but each step that had finished
 gives its kept result instead of running. Each shows one line: ↺ <step> · result kept.
 A failure that the graph went on from, with later steps after it, is thrown again as it was.
+So is the stop of a step by its signal: ↺ <step> · stop kept. Results come back in the order the
+steps ended, so a race has the same winner. signal.aborted may differ, so do not branch on it.
 These run for real: the step that was cut off, the failures that stopped the graph (each that no
 step came after, also inside another step or thrown again by the graph as its own error), a step
 whose result or failure does not come back exactly as it was (such as an instance of a class, a

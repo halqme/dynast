@@ -75,6 +75,17 @@ export function showStepEnd(name: string, ms: number, ok: boolean): void {
   showProgress(`${result} ${paint("dim", time)}\n`);
 }
 
+export function showStepStop(name: string, ms: number, reason: string): void {
+  showProgress(
+    `${stopLine(name, `${formatDuration(ms)} · stopped: ${reason}`)}\n`,
+  );
+}
+
+export function stopLine(name: string, rest: string): string {
+  const title = oneLine(name, rest.length + 3);
+  return `${paint("yellow", `■ ${title}`)} ${paint("dim", rest)}`;
+}
+
 export function showStepFailure(name: string): void {
   showProgress(`${paint(["bold", "red"], `✗ ${oneLine(name, 2)}`)}\n`);
 }
@@ -108,31 +119,58 @@ function setTitle(title: string): string {
   return `\x1b]2;${Bun.stripANSI(title).replace(/\p{Cc}/gu, "")} · dynast\x07`;
 }
 
+/** What takes a question back before a person answers it. The result is then undefined. */
+type TakenBackBy = {
+  /** Aborted by the agent that asked, such as when the answer came from elsewhere. */
+  signal?: AbortSignal;
+  /** The signal of the step. */
+  stop?: AbortSignal;
+};
+
 export function question<const T extends string>(
   text: string,
   choices: readonly T[],
   kind: BlockedOn,
-  signal?: undefined,
+  takenBackBy?: undefined,
   field?: string,
 ): Promise<T>;
 export function question<const T extends string>(
   text: string,
   choices: readonly T[],
   kind: BlockedOn,
-  signal: AbortSignal,
+  takenBackBy: TakenBackBy,
+  field?: string,
 ): Promise<T | undefined>;
 export function question<T extends string>(
   text: string,
   choices: readonly T[],
   kind: BlockedOn,
-  signal?: AbortSignal,
+  { signal, stop }: TakenBackBy = {},
   field?: string,
 ): Promise<T | undefined> {
   const release = holdForPerson();
-  const answer = asking.then(() => read(text, choices, kind, signal, field));
+  const takers = [signal, stop].filter((each) => each !== undefined);
+  const takenBack = takers.length > 0 ? AbortSignal.any(takers) : undefined;
+  let isShown = false;
+  const answer = asking.then(() => {
+    isShown = true;
+    return read(text, choices, kind, takenBack, stop, field);
+  });
   asking = answer.catch(() => {});
-  void asking.then(release);
-  return answer;
+  if (!takenBack) {
+    void asking.then(release);
+    return answer;
+  }
+  const gone = Promise.withResolvers<undefined>();
+  const leaveLine = () => {
+    if (!isShown) gone.resolve(undefined);
+  };
+  takenBack.addEventListener("abort", leaveLine);
+  if (takenBack.aborted) leaveLine();
+  return Promise.race([answer, gone.promise]).finally(() => {
+    takenBack.removeEventListener("abort", leaveLine);
+    release();
+  });
 }
 
 function startWait(
@@ -165,6 +203,7 @@ async function read<T extends string>(
   choices: readonly T[],
   kind: BlockedOn,
   signal?: AbortSignal,
+  stop?: AbortSignal,
   field?: string,
 ): Promise<T | undefined> {
   if (signal?.aborted) return undefined;
@@ -184,8 +223,9 @@ async function read<T extends string>(
     answer = canPick()
       ? await pick(heading, choices, cancelled.promise, field)
       : await readAnswerLine(heading, text, choices, cancelled.promise, field);
-    if (answer === undefined) process.stderr.write("(answered elsewhere)\n");
-    logText(`? ${text}\n❯ ${answer ?? "(answered elsewhere)"}`);
+    const noAnswer = stop?.aborted ? "(stopped)" : "(answered elsewhere)";
+    if (answer === undefined) process.stderr.write(`${noAnswer}\n`);
+    logText(`? ${text}\n❯ ${answer ?? noAnswer}`);
     return answer;
   } finally {
     endWait(answer);

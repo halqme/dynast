@@ -454,6 +454,7 @@ function startSession() {
 function isDeliberate(error: unknown): error is Error {
   return (
     error instanceof UserFacingError ||
+    error instanceof DOMException ||
     (error instanceof Error && error.name === "Error")
   );
 }

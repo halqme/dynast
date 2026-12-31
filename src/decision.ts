@@ -47,8 +47,10 @@ export async function decideWith(
   question: string,
   request: string,
   choices: readonly string[],
+  signal?: AbortSignal,
 ): Promise<Decision> {
   const response = await fetch(url, {
+    signal,
     method: "POST",
     headers: {
       ...(key && { Authorization: `Bearer ${key}` }),

@@ -10,10 +10,21 @@ import { type Files, gitTop, snapshotFiles } from "./worktree.ts";
 
 export const RESULTS_FILE = "results.jsonl";
 
+/**
+ * `stopped` is the name of the reason that a signal stopped the step with. Without `thrown`, that
+ * reason does not come back from a record.
+ */
 export type Outcome =
-  | { value: string }
-  | { error: { name: string; message: string }; thrown?: string }
+  | { value: string; stopped?: string }
+  | {
+      error: { name: string; message: string };
+      thrown?: string;
+      stopped?: string;
+    }
   | { unkept: true };
+
+/** The name of the reason of `AbortSignal.timeout`. */
+export const TIMEOUT = "TimeoutError";
 
 export type Conversation = {
   sessionId: string;
@@ -34,7 +45,14 @@ export type Entry = { seq: number } & (
       git: boolean;
       files: Files;
     }
-  | { type: "start"; step: string; name: string; kind: StepKind }
+  | {
+      type: "start";
+      step: string;
+      name: string;
+      kind: StepKind;
+      /** The step around it. */
+      within?: string;
+    }
   | ({ type: "kept"; step: string } & Outcome)
   | ({ type: "end"; step: string; name: string; files: Files } & Outcome)
   | { type: "files"; files: Files; restored?: true }
@@ -56,7 +74,12 @@ type NewEntry = Entry extends infer E
 export type Plan = {
   readonly resumes: string;
   readonly files: Files;
-  use(run: KeptRun, step: string, name: string): Promise<Outcome | undefined>;
+  use(
+    run: KeptRun,
+    step: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<Outcome | undefined>;
   /** A step that ran for real ended, so what the graph does from now on may rest on it. */
   ended(step: string): void;
   /**
@@ -152,33 +175,45 @@ export class KeptRun {
   async kept(
     step: string,
     name: string,
-  ): Promise<{ result: unknown } | { error: Error } | undefined> {
-    const outcome = await this.plan?.use(this, step, name);
+    signal?: AbortSignal,
+  ): Promise<
+    | (({ result: unknown } | { error: unknown }) & { stopped: boolean })
+    | undefined
+  > {
+    const outcome = await this.plan?.use(this, step, name, signal);
     if (outcome === undefined || "unkept" in outcome) return undefined;
     this.write({ type: "kept", step, ...outcome });
     this.failedLast = [];
-    if ("value" in outcome) return { result: decode(outcome.value) };
+    const stopped = outcome.stopped !== undefined;
+    if ("value" in outcome) return { result: decode(outcome.value), stopped };
     this.failedLast.push(step);
     this.givenAgain = { step, name };
     let error: unknown;
-    if (outcome.thrown === undefined) {
+    if (outcome.thrown === undefined && stopped) error = signal?.reason;
+    else if (outcome.thrown === undefined) {
       error = new Error(outcome.error.message);
       (error as Error).name = outcome.error.name;
     } else error = decode(outcome.thrown);
     if (isObject(error)) this.failures.set(error, [step]);
-    return { error: error as Error };
+    return { error, stopped };
   }
 
-  stepStarted(step: string, name: string, kind: StepKind): void {
+  stepStarted(
+    step: string,
+    name: string,
+    kind: StepKind,
+    within: string | undefined,
+  ): void {
     this.failedLast = [];
     this.ranAny = true;
-    this.write({ type: "start", step, name, kind });
+    this.write({ type: "start", step, name, kind, within });
   }
 
   async stepEnded(
     step: string,
     name: string,
     end: { result: unknown } | { error: unknown },
+    stopped?: string,
   ): Promise<void> {
     if ("error" in end) {
       this.failedLast.push(step);
@@ -190,7 +225,9 @@ export class KeptRun {
     }
     if (this.file !== undefined) {
       const outcome: Outcome =
-        "error" in end ? failure(end.error) : kept(end.result);
+        "error" in end ? failure(end.error, stopped) : kept(end.result);
+      if (stopped !== undefined && "value" in outcome)
+        outcome.stopped = stopped;
       const files = await this.snapshot();
       this.write({ type: "end", step, name, ...outcome, files });
     }
@@ -327,12 +364,22 @@ function kept(result: unknown): Outcome {
   return value === undefined ? { unkept: true } : { value };
 }
 
-function failure(error: unknown): Outcome {
-  const thrown = encode(error);
-  if (thrown === undefined) return { unkept: true };
-  return error instanceof Error
-    ? { error: { name: error.name, message: error.message }, thrown }
-    : { error: { name: "Error", message: String(error) }, thrown };
+function failure(error: unknown, stopped?: string): Outcome {
+  // The reason of `abort()` has the place it was made in on it, which does not come back.
+  const plain =
+    stopped !== undefined && error instanceof DOMException
+      ? new DOMException(error.message, error.name)
+      : error;
+  const thrown = encode(plain);
+  if (thrown === undefined && stopped === undefined) return { unkept: true };
+  return {
+    error:
+      error instanceof Error
+        ? { name: error.name, message: error.message }
+        : { name: "Error", message: String(error) },
+    ...(thrown !== undefined && { thrown }),
+    ...(stopped !== undefined && { stopped }),
+  };
 }
 
 function isObject(value: unknown): value is object {

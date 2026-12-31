@@ -7,6 +7,7 @@ export type Rehearsal = {
     name: string,
     cases: readonly unknown[],
     kind: StepKind,
+    signal: AbortSignal | undefined,
   ): Promise<unknown>;
   graph<T>(name: string, run: () => T | Promise<T>): Promise<T>;
 };

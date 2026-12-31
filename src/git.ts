@@ -119,7 +119,7 @@ function gitStep<T>(
   cases: T[],
   given: Record<string, unknown>,
 ) {
-  return runStep(name, () => showStep(name, run), cases, "step", given);
+  return runStep(name, () => showStep(name, run), cases, "step", { given });
 }
 
 function exampleChanges(mixed?: boolean): GitChanges {

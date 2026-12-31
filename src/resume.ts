@@ -17,6 +17,7 @@ import {
   type Plan,
   RESULTS_FILE,
   resumeWith,
+  TIMEOUT,
 } from "./keep.ts";
 import { logEvent, logText, sessionFolder, sessionsFolder } from "./log.ts";
 import { oneLine, paint } from "./style.ts";
@@ -51,7 +52,27 @@ type OldStep = {
   workGone?: true;
   /** For a step that a resume began and did not end: the cuts to make once it ends. */
   cuts?: Cuts;
+  within?: string;
+  /** When the graph last got its result, for real or from the record. */
+  gotAt?: Moment;
 };
+
+type Moment = { epoch: number; seq: number };
+
+function isBefore(a: OldStep, b: OldStep): boolean {
+  if (!a.gotAt || !b.gotAt || a.within !== b.within) return false;
+  return (a.gotAt.epoch - b.gotAt.epoch || a.gotAt.seq - b.gotAt.seq) < 0;
+}
+
+/** Stopped by the graph, and so because of what it got before. A timeout rests on nothing else. */
+function wasCalledOff({ outcome }: OldStep): boolean {
+  const by = outcome && "stopped" in outcome ? outcome.stopped : undefined;
+  return by !== undefined && by !== TIMEOUT;
+}
+
+/** How long to wait for a step that ended earlier and that the graph may no longer ask for. */
+const QUIET_LOOKS = 20;
+const LOOK_MS = 25;
 
 /** Per epoch, the seq from which on a result may rest on a step that ran again. */
 type Cuts = Map<number, number>;
@@ -308,6 +329,7 @@ function readRun(
     chain: [...(base?.chain ?? []), basename(folder)],
   };
   const used = new Set<string>();
+  const ranAgain: OldStep[] = [];
   const cuts: Cuts = new Map();
   let failedLast: string[] = [];
   for (const entry of entries) {
@@ -315,19 +337,29 @@ function readRun(
     if (entry.type === "end" && "error" in entry) failedLast.push(entry.step);
     if (entry.type === "kept") {
       used.add(entry.step);
-      if (run.steps.get(entry.step)?.outcome === undefined)
-        run.steps.set(entry.step, {
-          epoch,
-          start: entry.seq,
-          end: entry.seq,
-          outcome: outcomeOf(entry),
-        });
+      const old = run.steps.get(entry.step);
+      const gotAt = { epoch, seq: entry.seq };
+      run.steps.set(
+        entry.step,
+        old?.outcome === undefined
+          ? {
+              epoch,
+              start: entry.seq,
+              end: entry.seq,
+              outcome: outcomeOf(entry),
+              within: old?.within,
+              gotAt,
+            }
+          : { ...old, gotAt },
+      );
     } else if (entry.type === "start") {
       const old = run.steps.get(entry.step);
       used.add(entry.step);
+      if (old) ranAgain.push(old);
       run.steps.set(entry.step, {
         epoch,
         start: entry.seq,
+        within: entry.within,
         name: entry.name,
         touchesFiles: entry.kind !== "ask",
         cuts: cutsBy(old, epoch),
@@ -345,6 +377,7 @@ function readRun(
       const step = run.steps.get(entry.step);
       if (step?.epoch === epoch && step.end === undefined) {
         step.end = entry.seq;
+        step.gotAt = { epoch, seq: entry.seq };
         step.outcome = outcomeOf(entry);
         cut(cuts, step.cuts);
         delete step.cuts;
@@ -366,12 +399,17 @@ function readRun(
   for (const [key, step] of run.steps) {
     if (used.has(key) || step.epoch === epoch || step.end === undefined)
       continue;
-    if ((step.start ?? Infinity) > (cuts.get(step.epoch) ?? Infinity))
+    if (
+      (step.start ?? Infinity) > (cuts.get(step.epoch) ?? Infinity) ||
+      (wasCalledOff(step) && ranAgain.some((other) => isBefore(other, step)))
+    )
       run.steps.set(key, {
         epoch: step.epoch,
         start: step.start,
         dropped: true,
         session: step.session,
+        within: step.within,
+        gotAt: step.gotAt,
       });
   }
   // A step cut off while others finished left its unfinished work in the record of the files after
@@ -399,9 +437,11 @@ function runAgain(run: OldRun, failed: readonly string[]): void {
 }
 
 function outcomeOf(entry: Outcome): Outcome {
-  if ("value" in entry) return { value: entry.value };
+  const stopped = "stopped" in entry && { stopped: entry.stopped };
+  if ("value" in entry) return { value: entry.value, ...stopped };
   if ("error" in entry)
     return {
+      ...stopped,
       error: entry.error,
       ...(entry.thrown !== undefined && { thrown: entry.thrown }),
     };
@@ -411,6 +451,9 @@ function outcomeOf(entry: Outcome): Outcome {
 class Resumption implements Plan {
   readonly files: Files;
   private readonly cuts: Cuts = new Map();
+  /** The steps that the graph asked for again, or that it was not seen to ask for any more. */
+  private readonly passed = new Map<string, "given" | "runs" | "left out">();
+  private signs = 0;
   private checked: Promise<void> | undefined;
   private restored = false;
 
@@ -427,7 +470,9 @@ class Resumption implements Plan {
     run: KeptRun,
     step: string,
     name: string,
+    signal?: AbortSignal,
   ): Promise<Outcome | undefined> {
+    this.signs++;
     const old = this.old.steps.get(step);
     const outcome = old?.outcome;
     const usable =
@@ -435,10 +480,13 @@ class Resumption implements Plan {
       outcome !== undefined &&
       !("unkept" in outcome) &&
       (old.start ?? Infinity) < (this.cuts.get(old.epoch) ?? Infinity);
-    if (usable) {
+    if (usable && (await this.waitForTurn(step, old, outcome, signal))) {
+      this.passed.set(step, "given");
+      this.signs++;
       showKept(name, outcome);
       return outcome;
     }
+    this.passed.set(step, "runs");
     this.checked ??= this.checkFiles(run, name).catch((error: unknown) =>
       this.stop(
         `Cannot compare the files with the run's: ${error instanceof Error ? error.message : String(error)}`,
@@ -448,7 +496,44 @@ class Resumption implements Plan {
     return undefined;
   }
 
+  /**
+   * Waits for the results that the graph got before this one, so that `Promise.race` has the same
+   * winner as then. Returns whether the outcome still holds.
+   */
+  private async waitForTurn(
+    step: string,
+    old: OldStep,
+    outcome: Outcome,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    const before = [...this.old.steps]
+      .filter(([key, other]) => key !== step && isBefore(other, old))
+      .map(([key]) => key);
+    const calledOff = wasCalledOff(old);
+    // Only the signal still has the reason itself.
+    const needsReason =
+      calledOff && "error" in outcome && outcome.thrown === undefined;
+    let seen = this.signs;
+    let quiet = 0;
+    while (true) {
+      if (calledOff && before.some((key) => this.passed.get(key) === "runs"))
+        return false;
+      if (needsReason && signal?.aborted) return true;
+      const waits = before.some((key) => !this.passed.has(key));
+      if (!needsReason && !waits) return true;
+      if (quiet === QUIET_LOOKS) {
+        for (const key of before)
+          if (!this.passed.has(key)) this.passed.set(key, "left out");
+        return !needsReason;
+      }
+      await Bun.sleep(waits && quiet === 0 ? 0 : LOOK_MS);
+      quiet = this.signs === seen ? quiet + 1 : 0;
+      seen = this.signs;
+    }
+  }
+
   ended(step: string): void {
+    this.signs++;
     cut(this.cuts, cutsBy(this.old.steps.get(step), this.old.epoch + 1));
   }
 
@@ -610,9 +695,11 @@ class Resumption implements Plan {
 
 function showKept(name: string, outcome: Outcome): void {
   const how =
-    "error" in outcome
-      ? `failure kept: ${outcome.error.message}`
-      : "result kept";
+    "stopped" in outcome && outcome.stopped !== undefined
+      ? "stop kept"
+      : "error" in outcome
+        ? `failure kept: ${outcome.error.message}`
+        : "result kept";
   const line = `↺ ${oneLine(name, how.length + 5)} · ${how}`;
   showProgress(`${paint("dim", line)}\n`);
   logText(line);
