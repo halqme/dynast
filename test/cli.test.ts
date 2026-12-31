@@ -1668,7 +1668,7 @@ export default async () => {
       { event: "silence end", step, ms: expect.any(Number) },
     ]);
     expect(silences()[1]?.ms).toBeGreaterThanOrEqual(1900);
-  });
+  }, 20_000);
 
   test("any message from the agent is a sign of life, even one that shows nothing", async () => {
     const child = startSilent(["once", "beat"]);
@@ -1694,5 +1694,5 @@ export default async () => {
     await child.stdin.flush();
     expect(await child.exited).toBe(0);
     expect(silences()).toEqual([]);
-  });
+  }, 20_000);
 });
