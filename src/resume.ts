@@ -49,7 +49,32 @@ type OldStep = {
   session?: Conversation;
   /** Restore took away the work that its conversation tells of. */
   workGone?: true;
+  /** For a step that a resume began and did not end: the cuts to make once it ends. */
+  cuts?: Cuts;
 };
+
+/** Per epoch, the seq from which on a result may rest on a step that ran again. */
+type Cuts = Map<number, number>;
+
+/**
+ * What a step that runs for real makes useless once it ends: in the epoch of its old record, what
+ * started after that record ended, and when it is new, all of the older epochs. Not before it ends,
+ * as what the graph asks for while it runs, such as in parallel, cannot rest on it.
+ */
+function cutsBy(old: OldStep | undefined, epoch: number): Cuts {
+  if (old === undefined)
+    return new Map(
+      Array.from({ length: epoch }, (_, each) => [each, -Infinity]),
+    );
+  const cuts: Cuts = new Map(old.cuts);
+  if (old.end !== undefined && old.epoch < epoch) cuts.set(old.epoch, old.end);
+  return cuts;
+}
+
+function cut(cuts: Cuts, more: Cuts | undefined): void {
+  for (const [epoch, seq] of more ?? [])
+    cuts.set(epoch, Math.min(cuts.get(epoch) ?? Infinity, seq));
+}
 
 type OldRun = {
   graph: string;
@@ -283,8 +308,7 @@ function readRun(
     chain: [...(base?.chain ?? []), basename(folder)],
   };
   const used = new Set<string>();
-  const cuts = new Map<number, number>();
-  let cutAll = false;
+  const cuts: Cuts = new Map();
   let failedLast: string[] = [];
   for (const entry of entries) {
     if (entry.type === "kept" || entry.type === "start") failedLast = [];
@@ -299,18 +323,14 @@ function readRun(
           outcome: outcomeOf(entry),
         });
     } else if (entry.type === "start") {
-      // This resume ran the step again, as its record was of no use. What started after that
-      // record ended may have used it, as the plan saw, unless this resume used it.
       const old = run.steps.get(entry.step);
-      if (old === undefined) cutAll = true;
-      else if (old.epoch < epoch && old.end !== undefined)
-        cuts.set(old.epoch, Math.min(cuts.get(old.epoch) ?? Infinity, old.end));
       used.add(entry.step);
       run.steps.set(entry.step, {
         epoch,
         start: entry.seq,
         name: entry.name,
         touchesFiles: entry.kind !== "ask",
+        cuts: cutsBy(old, epoch),
         ...(old?.session &&
           !old.dropped && { session: old.session, workGone: old.workGone }),
       });
@@ -326,6 +346,8 @@ function readRun(
       if (step?.epoch === epoch && step.end === undefined) {
         step.end = entry.seq;
         step.outcome = outcomeOf(entry);
+        cut(cuts, step.cuts);
+        delete step.cuts;
       }
     } else if (entry.type === "graph end") {
       run.ended = { ok: entry.ok };
@@ -344,8 +366,7 @@ function readRun(
   for (const [key, step] of run.steps) {
     if (used.has(key) || step.epoch === epoch || step.end === undefined)
       continue;
-    const cut = cutAll ? -Infinity : (cuts.get(step.epoch) ?? Infinity);
-    if ((step.start ?? Infinity) > cut)
+    if ((step.start ?? Infinity) > (cuts.get(step.epoch) ?? Infinity))
       run.steps.set(key, {
         epoch: step.epoch,
         start: step.start,
@@ -388,9 +409,7 @@ function outcomeOf(entry: Outcome): Outcome {
 
 class Resumption implements Plan {
   readonly files: Files;
-  /** Per epoch, the seq from which on no result is used. */
-  private readonly cutoffs = new Map<number, number>();
-  private cutAll = false;
+  private readonly cuts: Cuts = new Map();
   private checked: Promise<void> | undefined;
   private restored = false;
 
@@ -414,18 +433,11 @@ class Resumption implements Plan {
       old !== undefined &&
       outcome !== undefined &&
       !("unkept" in outcome) &&
-      !this.cutAll &&
-      (old.start ?? Infinity) < (this.cutoffs.get(old.epoch) ?? Infinity);
+      (old.start ?? Infinity) < (this.cuts.get(old.epoch) ?? Infinity);
     if (usable) {
       showKept(name, outcome);
       return outcome;
     }
-    if (old?.start === undefined) this.cutAll = true;
-    else if (old.end !== undefined)
-      this.cutoffs.set(
-        old.epoch,
-        Math.min(this.cutoffs.get(old.epoch) ?? Infinity, old.end),
-      );
     this.checked ??= this.checkFiles(run, name).catch((error: unknown) =>
       this.stop(
         `Cannot compare the files with the run's: ${error instanceof Error ? error.message : String(error)}`,
@@ -433,6 +445,10 @@ class Resumption implements Plan {
     );
     await this.checked;
     return undefined;
+  }
+
+  ended(step: string): void {
+    cut(this.cuts, cutsBy(this.old.steps.get(step), this.old.epoch + 1));
   }
 
   private async checkFiles(run: KeptRun, name: string): Promise<void> {

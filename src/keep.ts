@@ -57,6 +57,8 @@ export type Plan = {
   readonly resumes: string;
   readonly files: Files;
   use(run: KeptRun, step: string, name: string): Promise<Outcome | undefined>;
+  /** A step that ran for real ended, so what the graph does from now on may rest on it. */
+  ended(step: string): void;
   /**
    * The graph failed while no step ran for real, after it was given the kept failure of the step
    * named. `again` says whether the graph's error came from that failure, so that it runs again.
@@ -184,11 +186,13 @@ export class KeptRun {
           step,
         ]);
     }
-    if (this.file === undefined) return;
-    const outcome: Outcome =
-      "error" in end ? failure(end.error) : kept(end.result);
-    const files = await this.snapshot();
-    this.write({ type: "end", step, name, ...outcome, files });
+    if (this.file !== undefined) {
+      const outcome: Outcome =
+        "error" in end ? failure(end.error) : kept(end.result);
+      const files = await this.snapshot();
+      this.write({ type: "end", step, name, ...outcome, files });
+    }
+    this.plan?.ended(step);
   }
 
   earlier(step: string): Earlier | undefined {

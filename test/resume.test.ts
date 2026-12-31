@@ -268,6 +268,57 @@ test("of parallel steps, only those that were cut off run again", async () => {
   ]);
 });
 
+test("while a step runs again, what finished beside it comes back, and what follows it runs", async () => {
+  const graph = (request: string) => `export async function work() {
+    const fails = async () => {
+      await step("fails", ${request}() => { ran("fails"); if (first("fails")) throw new Error("no network"); return Bun.sleep(300); });
+      await put("after.txt", "after");
+    };
+    const long = async () => {
+      await put("one.txt", "1");
+      await put("two.txt", "2");
+    };
+    const both = [fails(), long()];
+    await Promise.allSettled(both);
+    await Promise.all(both);
+    await put("last.txt", "last");
+    await step("cut", () => { if (first("cut")) die(); });
+  }`;
+  project(graph(""));
+  await dynast(["run", "work"]);
+  await dynast(["resume"]);
+  const once = [
+    "fails",
+    "one.txt",
+    "two.txt",
+    "fails",
+    "after.txt",
+    "last.txt",
+  ];
+  expect(ran()).toEqual(once);
+
+  project(graph("async "));
+  expect((await dynast(["resume"], "Go on\n")).code).toBe(0);
+  expect(ran()).toEqual([...once, "fails", "after.txt", "last.txt"]);
+});
+
+test("what follows a new step runs again, also when resumes were cut off in the new step", async () => {
+  const graph = (added: string) => `export async function work() {
+    ${added}
+    await put("after.txt", "after");
+    await step("cut", () => { if (first("cut")) die(); });
+  }`;
+  project(graph(""));
+  await dynast(["run", "work"]);
+  project(
+    graph(
+      `await step("new", () => { ran("new"); if (first("new") || first("new again")) die(); });`,
+    ),
+  );
+  for (let at = 0; at < 3; at++) await dynast(["resume"], "Go on\n");
+  expect(ran()).toEqual(["after.txt", "new", "new", "new", "after.txt"]);
+});
+
 test("a step that failed and stopped the graph runs again", async () => {
   project(`export async function work() {
     await put("a.txt", "a");

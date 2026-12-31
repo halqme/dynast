@@ -35,9 +35,15 @@ const holder = plain.map((inside): Shape => ({
   value: 0,
   inside,
 }));
-const beside = fc
+const chain = fc
   .array(plain, { minLength: 2, maxLength: 3 })
-  .map((shapes): Shape => ({ t: "beside", shapes }));
+  .map((shapes): Shape => ({ t: "chain", shapes }));
+const beside = fc
+  .tuple(
+    fc.array(fc.oneof(plain, chain), { minLength: 2, maxLength: 3 }),
+    fc.boolean(),
+  )
+  .map(([shapes, waits]): Shape => ({ t: "beside", shapes, waits }));
 const shapes = fc.array(fc.oneof(plain, holder, beside), {
   minLength: 1,
   maxLength: 4,
@@ -58,6 +64,8 @@ const resumes = fc.array(
 function named(shapes: Shape[]): Shape[] {
   let count = 0;
   const name = (shape: Shape, isBeside = false): Shape => {
+    if (shape.t === "chain")
+      return { ...shape, shapes: shape.shapes.map((each) => name(each, true)) };
     if (shape.t === "beside")
       return { ...shape, shapes: shape.shapes.map((each) => name(each, true)) };
     // Without a cause, a step beside it that started later keeps the failure for good. The help says so.
@@ -124,7 +132,11 @@ class Trial {
     if (this.finished) return;
     this.project.make("fixed");
     // Beside other steps, a failure can be given once more before the graph's error leads back to it.
-    const tries = this.project.parts.some(({ t }) => t === "beside") ? 2 : 1;
+    const { parts } = this.project;
+    const failing = parts.filter((part) => part.t === "step" && part.fails);
+    const tries = parts.some(({ t }) => t === "beside")
+      ? failing.length + 1
+      : 1;
     let ran: Ran | undefined;
     for (let at = 0; at < tries && !this.finished; at++)
       ran = await this.resume(PLAIN);

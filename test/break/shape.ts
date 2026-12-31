@@ -3,7 +3,9 @@ export type Shape =
   | { t: "step"; id: string; value: number; fails?: boolean; inside?: Shape }
   | { t: "caught"; id: string }
   | { t: "wrapped"; step: Shape; cause?: boolean }
-  | { t: "beside"; shapes: Shape[] }
+  /** `waits` lets the others end when one fails, before the graph fails. */
+  | { t: "beside"; shapes: Shape[]; waits?: boolean }
+  | { t: "chain"; shapes: Shape[] }
   | { t: "background"; id: string }
   | { t: "calls"; id: string }
   | { t: "agent"; id: string };
@@ -41,7 +43,8 @@ export function show(value: unknown): string {
 
 /** This shape and every one in it. */
 export function all(shape: Shape): Shape[] {
-  if (shape.t === "beside") return [shape, ...shape.shapes.flatMap(all)];
+  if (shape.t === "beside" || shape.t === "chain")
+    return [shape, ...shape.shapes.flatMap(all)];
   if (shape.t === "wrapped") return [shape, ...all(shape.step)];
   if (shape.t === "step" && shape.inside) return [shape, ...all(shape.inside)];
   return [shape];
@@ -49,7 +52,8 @@ export function all(shape: Shape): Shape[] {
 
 /** The names that a shape itself marks, without those of shapes in it. */
 export function ownIds(shape: Shape): string[] {
-  if (shape.t === "beside" || shape.t === "wrapped") return [];
+  if (shape.t === "beside" || shape.t === "chain" || shape.t === "wrapped")
+    return [];
   if (shape.t === "caught") return [shape.id, after(shape.id)];
   if (shape.t === "calls") return calledWith(shape.id, false);
   return [shape.id];
@@ -74,6 +78,7 @@ export function expected(shape: Shape, turned: boolean): string {
     case "wrapped":
       return expected(shape.step, turned);
     case "beside":
+    case "chain":
       return `[${shape.shapes.map((each) => expected(each, turned)).join(" ; ")}]`;
     case "background":
       return "started";

@@ -77,8 +77,16 @@ async function run(shape: Shape): Promise<string> {
         const message = `It failed: ${(error as Error).message}`;
         throw new Error(message, shape.cause ? { cause: error } : {});
       }
-    case "beside":
-      return `[${(await Promise.all(shape.shapes.map(run))).join(" ; ")}]`;
+    case "beside": {
+      const running = shape.shapes.map(run);
+      if (shape.waits) await Promise.allSettled(running);
+      return `[${(await Promise.all(running)).join(" ; ")}]`;
+    }
+    case "chain": {
+      const results = [];
+      for (const each of shape.shapes) results.push(await run(each));
+      return `[${results.join(" ; ")}]`;
+    }
     case "background":
       await sh(
         `sleep 1.3 >/dev/null 2>&1 & echo $! >> '${MARKS}/background'; echo ${shape.id}`,
