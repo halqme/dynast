@@ -20,6 +20,9 @@ type Visit = {
   frame: FrameName;
   cases: readonly unknown[];
   choice: number;
+  /** Whether the checker may make it throw. `sh` reports a failing command in its result. */
+  canFail: boolean;
+  failed?: true;
   nth: number;
   /** The box of the graph whose run holds this visit. */
   within?: Visit;
@@ -31,12 +34,20 @@ type Ending =
   | { kind: "stopped"; reason: string }
   | { kind: "broken"; error: string }
   | { kind: "waiting" }
+  | { kind: "escaped" }
   | { kind: "endless"; frame: FrameName };
-type Exit = { frame: FrameName; last: Source[]; stopped?: string };
+type Exit = {
+  frame: FrameName;
+  last: Source[];
+  stopped?: string;
+  failed?: MadeUpFailure;
+};
 type Trace = {
   visits: (Visit & { from: Source[] })[];
   exits: Exit[];
   ending: Ending;
+  /** The failure that the checker made, which nothing caught. */
+  escaped?: MadeUpFailure;
   last: Source[];
 };
 type World = { now: number; random: number };
@@ -106,8 +117,9 @@ async function explore(graph: Graph, name: string) {
   const errors = new Set<string>();
   const notes = new Set<string>();
   const choices = new Map<string, Choice>();
-  const prefixes = new Map<string, number[]>([["", []]]);
-  const tried = new Set<string>();
+  const seenChoices = new Set<string>();
+  const prefixes = new Map<string, Prefix>([["", { choices: [], tried: 0 }]]);
+  const endedByFailure = new Set<string>();
   let finished = false;
 
   const addEdge = (frame: FrameName, source: Source, to: FlowNode) => {
@@ -117,47 +129,94 @@ async function explore(graph: Graph, name: string) {
         : boxFor(source);
     let answer = "";
     let returned: string | undefined;
-    if (source !== "entry" && source.returned) {
-      returned = Bun.inspect(source.returned.value);
+    const failed = source !== "entry" && source.failed;
+    const labeled = source === "entry" || failed ? undefined : source;
+    if (labeled?.returned) {
+      returned = Bun.inspect(labeled.returned.value);
       const key = nodeKey(frame, from);
       const seen = returns.get(key) ?? new Map<string, unknown>();
       returns.set(key, seen);
-      seen.set(returned, source.returned.value);
-    } else if (source !== "entry") {
-      answer = describeCase(source.cases, source.choice);
+      seen.set(returned, labeled.returned.value);
+    } else if (labeled) {
+      answer = describeCase(labeled.cases, labeled.choice);
     }
     const nth = source === "entry" ? 1 : source.nth;
-    const key = JSON.stringify([frame, from, answer, returned, to]);
+    const key = JSON.stringify([frame, from, answer, returned, to, failed]);
     const known = edges.get(key);
     if (known) {
       known.nth = Math.min(known.nth, nth);
       return false;
     }
-    edges.set(key, { frame, from, answer, to, nth, returned });
+    edges.set(key, {
+      frame,
+      from,
+      answer,
+      to,
+      nth,
+      returned,
+      ...(failed && { failed }),
+    });
     return true;
   };
 
   const learn = (trace: Trace) => {
     const taken = trace.visits.map((visit) => visit.choice);
+    // A failure that leaves the graph is drawn only from the steps that ran after it, such as in
+    // a `finally`, and not from those it passed straight through.
+    const { escaped } = trace;
+    const order = new Map<Visit, number>(
+      trace.visits.map((visit, i) => [visit, i]),
+    );
+    const afterEscape = (sources: Source[]) =>
+      sources.filter(
+        (source) =>
+          source !== "entry" &&
+          (order.get(source) ?? -1) >= (escaped?.visitsBefore ?? 0),
+      );
+    const exits = trace.exits.map((exit) =>
+      exit.failed && exit.failed === escaped
+        ? { ...exit, last: afterEscape(exit.last) }
+        : exit,
+    );
+    const last =
+      trace.ending.kind === "escaped" ? afterEscape(trace.last) : trace.last;
+    const caught = new Set<Source>([
+      ...trace.visits.flatMap((visit) => visit.from),
+      ...exits.flatMap((exit) => exit.last),
+      ...last,
+    ]);
     trace.visits.forEach((visit, i) => {
       let isNew = false;
       for (const from of visit.from) {
         isNew = addEdge(visit.frame, from, boxFor(visit)) || isNew;
       }
-      for (let index = 0; index < Math.max(visit.cases.length, 1); index++) {
+      const count = failChoice(visit) + (visit.canFail ? 1 : 0);
+      for (let index = 0; index < count; index++) {
         const key = JSON.stringify([visit.frame, visit.name, index]);
-        const isNewChoice = !choices.has(key);
-        choices.set(key, { frame: visit.frame, name: visit.name, index });
-        if (isNew || isNewChoice) {
-          const prefix = [...taken.slice(0, i), index];
-          prefixes.set(prefix.join(), prefix);
-        }
+        const isNewChoice = !seenChoices.has(key);
+        seenChoices.add(key);
+        // Failing at every visit is how a retry loop is followed, but it only cuts short the
+        // paths of a step whose failure nothing catches.
+        if (index !== failChoice(visit) || (visit.failed && caught.has(visit)))
+          choices.set(key, { frame: visit.frame, name: visit.name, index });
+        const prefix = [...taken.slice(0, i), index];
+        const known = prefix.join();
+        if (
+          (isNew || isNewChoice) &&
+          !endedByFailure.has(known) &&
+          !prefixes.has(known)
+        )
+          prefixes.set(known, { choices: prefix, tried: 0 });
       }
     });
-    for (const exit of trace.exits) {
+    for (const exit of exits) {
       const to: FlowNode = {
         kind: "end",
-        label: exit.stopped === undefined ? "Return" : `Stops: ${exit.stopped}`,
+        label: exit.failed
+          ? "Fails"
+          : exit.stopped === undefined
+            ? "Return"
+            : `Stops: ${exit.stopped}`,
       };
       for (const from of exit.last) addEdge(exit.frame, from, to);
     }
@@ -168,6 +227,9 @@ async function explore(graph: Graph, name: string) {
         addEdge(EXPORTED_FRAME, from, { kind: "end", label: "End" });
       for (const step of ending.unawaited)
         notes.add(`Ends without waiting for "${step}"`);
+    } else if (ending.kind === "escaped") {
+      for (const from of last)
+        addEdge(EXPORTED_FRAME, from, { kind: "end", label: "Fails" });
     } else if (ending.kind === "stopped") {
       const to: FlowNode = { kind: "end", label: `Stops: ${ending.reason}` };
       for (const from of trace.last) addEdge(EXPORTED_FRAME, from, to);
@@ -183,13 +245,21 @@ async function explore(graph: Graph, name: string) {
   };
 
   while (true) {
-    const next = nextPlan(prefixes, choices, tried);
+    const next = nextPlan(prefixes, [...choices.values()]);
     if (!next) break;
     const [trace, other] = [
       await rehearse(graph, next, WORLDS[0]),
       await rehearse(graph, next, WORLDS[1]),
     ];
     learn(trace);
+    if (!next.repeated)
+      next.from.reached = new Set(
+        trace.visits.slice(next.prefix.length).map(stepKey),
+      );
+    if (trace.ending.kind === "escaped" && !next.repeated) {
+      endedByFailure.add(next.prefix.join());
+      prefixes.delete(next.prefix.join());
+    }
     if (trace.ending.kind === "waiting") {
       const before = trace.visits.at(-1);
       errors.add(
@@ -229,20 +299,32 @@ type Plan = {
   advanceRepeatedQuestions?: boolean;
 };
 
+type Prefix = {
+  choices: number[];
+  /** The steps that its path without a repeated choice visits after it. */
+  reached?: Set<string>;
+  /** How many of the choices it was tried with, in their order. */
+  tried: number;
+};
+
 function nextPlan(
-  prefixes: Map<string, number[]>,
-  choices: Map<string, Choice>,
-  tried: Set<string>,
-): Plan | undefined {
-  for (const prefix of prefixes.values()) {
-    for (const repeated of [undefined, ...choices.values()]) {
-      const key = JSON.stringify([prefix, repeated]);
-      if (tried.has(key)) continue;
-      tried.add(key);
-      return { prefix, repeated };
+  prefixes: Map<string, Prefix>,
+  choices: Choice[],
+): (Plan & { from: Prefix }) | undefined {
+  for (const from of prefixes.values()) {
+    if (!from.reached) return { prefix: from.choices, from };
+    while (from.tried < choices.length) {
+      const repeated = choices[from.tried++]!;
+      // A choice of a step that the path does not reach would only run the same path again.
+      if (from.reached.has(stepKey(repeated)))
+        return { prefix: from.choices, repeated, from };
     }
   }
   return undefined;
+}
+
+function stepKey({ frame, name }: { frame: FrameName; name: string }): string {
+  return JSON.stringify([frame, name]);
 }
 
 let rehearsing: Promise<unknown> = Promise.resolve();
@@ -281,12 +363,14 @@ async function rehearseAlone(
   const top = newFrame(EXPORTED_FRAME);
   const timesAsked = new Map<string, number>();
   let ending: Ending | undefined;
+  let escaped: MadeUpFailure | undefined;
   const never = () => new Promise<never>(() => {});
 
   const visitUnlessEnded = (
     kind: VisitKind,
     name: string,
     cases: readonly unknown[],
+    canFail: boolean,
     choose: () => number,
   ) => {
     const frame = frames.getStore() ?? top;
@@ -304,12 +388,15 @@ async function rehearseAlone(
     const nth = (frame.seen.get(seenKey) ?? 0) + 1;
     frame.seen.set(seenKey, nth);
     const choice = choose();
+    const failed = canFail && choice === failChoice({ cases });
     const made: Trace["visits"][number] = {
       kind,
       name,
       frame: frame.name,
       cases,
-      choice: choice < cases.length ? choice : 0,
+      choice: failed || choice < cases.length ? choice : 0,
+      canFail,
+      ...(failed && { failed }),
       nth,
       within: frame.box,
       from: frame.sources,
@@ -328,7 +415,7 @@ async function rehearseAlone(
           : stepKind === "decide"
             ? "decision"
             : "step";
-      const at = visitUnlessEnded(kind, name, cases, () => {
+      const at = visitUnlessEnded(kind, name, cases, stepKind !== "sh", () => {
         let usual = 0;
         if (plan.advanceRepeatedQuestions && kind === "question") {
           // Counted across the runs of a graph, because a loop outside it starts it afresh.
@@ -346,18 +433,19 @@ async function rehearseAlone(
       });
       if (!at) return never();
       const { frame, made } = at;
-      const { promise, resolve } = Promise.withResolvers<unknown>();
+      const { promise, resolve, reject } = Promise.withResolvers<unknown>();
       pending.push({
         visit: made,
         finish: () => {
           frame.completed.push(made);
-          resolve(structuredClone(cases[made.choice]));
+          if (made.failed) reject(new MadeUpFailure(name, visits.length));
+          else resolve(structuredClone(cases[made.choice]));
         },
       });
       return promise;
     },
     async graph<T>(name: string, run: () => T | Promise<T>): Promise<T> {
-      const at = visitUnlessEnded("graph", name, [], () => 0);
+      const at = visitUnlessEnded("graph", name, [], false, () => 0);
       if (!at) return never();
       const { frame, made } = at;
       const inner = newFrame(name, made, frame);
@@ -371,7 +459,10 @@ async function rehearseAlone(
         return result;
       } catch (error) {
         const ended = failure(error);
-        if (ended.kind === "stopped")
+        if (error instanceof MadeUpFailure) {
+          exits.push({ frame: name, last: lastOf(), failed: error });
+          made.failed = true;
+        } else if (ended.kind === "stopped")
           exits.push({ frame: name, last: lastOf(), stopped: ended.reason });
         frame.completed.push(made);
         throw error;
@@ -389,7 +480,13 @@ async function rehearseAlone(
           kind: "done",
           unawaited: pending.map(({ visit }) => visit.name),
         }),
-      (error) => (ending ??= failure(error)),
+      (error) => {
+        if (!(error instanceof MadeUpFailure)) ending ??= failure(error);
+        else if (!ending) {
+          ending = { kind: "escaped" };
+          escaped = error;
+        }
+      },
     );
     while (true) {
       await new Promise((resolve) => setImmediate(resolve));
@@ -408,8 +505,25 @@ async function rehearseAlone(
     visits,
     exits,
     ending,
+    escaped,
     last: top.completed.length > 0 ? top.completed : top.sources,
   };
+}
+
+/** How the checker makes a step throw, so that what catches it is followed. */
+class MadeUpFailure extends Error {
+  constructor(
+    name: string,
+    /** How many steps had started when it was thrown. */
+    readonly visitsBefore: number,
+  ) {
+    super(`"${name}" failed`);
+  }
+}
+
+/** The choice that makes a step fail, after its cases. */
+function failChoice({ cases }: { cases: readonly unknown[] }): number {
+  return Math.max(cases.length, 1);
 }
 
 function failure(error: unknown): Ending {
@@ -509,7 +623,7 @@ function describeLoop(loop: Visit[]): string {
   return `${rotations.sort()[0]} → …`;
 }
 
-function describeVisit({ name, cases, choice }: Visit): string {
-  const answer = describeCase(cases, choice);
+function describeVisit({ name, cases, choice, failed }: Visit): string {
+  const answer = failed ? "fails" : describeCase(cases, choice);
   return answer ? `${name} (${answer})` : name;
 }

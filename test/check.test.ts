@@ -48,11 +48,11 @@ function arrows(diagram: string) {
     if (opened) frame = `${opened[1]}: `;
     if (row === "  end") frame = "";
     const arrow = row.match(
-      /^ +([ng]\d+)\S* .*?(?:-- "(.*?)" )?-->.*?([ng]\d+)[^>]*$/,
+      /^ +([ng]\d+)\S* .*?(?:(?:-- "(.*?)" )?-->|-\. "(.*?)" \.->).*?([ng]\d+)[^>]*$/,
     );
     if (arrow)
       found.push(
-        `${frame}${names.get(arrow[1]!)} -[${arrow[2] ?? ""}]-> ${names.get(arrow[3]!)}`,
+        `${frame}${names.get(arrow[1]!)} ${arrow[3] === undefined ? `-[${arrow[2] ?? ""}]->` : `-.[${arrow[3]}].->`} ${names.get(arrow[4]!)}`,
       );
   }
   return found.sort();
@@ -108,6 +108,133 @@ export default async () => {
     ].sort(),
   );
 });
+
+const retryGraph = (fallBack: string) => `
+export default async function retry(request: string) {
+  for (let i = 0; ; i++) {
+    try { await agent("Work", request); break; }
+    catch (e) { if (i === 2) { ${fallBack} break; } }
+  }
+  await sh("bun test");
+}`;
+
+test("a failure that the graph catches is a dotted arrow, and the steps after it are checked", async () => {
+  const { arrows, err, code } = await check(
+    retryGraph(`await agent("Fall back", request);`),
+  );
+  expect(arrows).toEqual(
+    [
+      "retry (default) -[]-> Work",
+      "Work -[]-> bun test",
+      "Work -.[fails].-> Work",
+      "Work -.[fails (visit 3)].-> Fall back",
+      "Fall back -[]-> bun test",
+      "bun test -[ok: true / false]-> End",
+    ].sort(),
+  );
+  expect({ err, code }).toEqual({ err: "No mistakes found.\n", code: 0 });
+
+  const broken = await check(
+    retryGraph(`(await agent("Fall back", request) as any).x.y;`),
+  );
+  expect(broken.code).toBe(1);
+  expect(broken.err).toContain("TypeError");
+});
+
+test("failures are followed where allSettled, .catch, or a catch around a graph takes them, and not where they leave the graph", async () => {
+  const { arrows, code } = await check(`
+const inner = graph("Inner", async () => { await agent("X", ""); });
+export async function settled() {
+  const results = await Promise.allSettled([agent("A", ""), agent("B", "")]);
+  if (results.some((result) => result.status === "rejected")) await agent("Repair", "");
+}
+export async function chained() {
+  if ((await agent("C", "").catch(() => "none")) === "none") await agent("Other", "");
+}
+export async function around() {
+  try { await inner(); } catch { await agent("Z", ""); }
+}
+export async function wrapped() {
+  try { await agent("D", ""); } catch (error) { throw new Error("D could not do it", { cause: error }); }
+}
+export async function passed() {
+  try { await Promise.all([agent("E", ""), agent("F", "")]); } catch (error) { throw error; }
+}`);
+  expect(code).toBe(0);
+  expect(arrows).toEqual(
+    [
+      "settled -[]-> A",
+      "settled -[]-> B",
+      "A -[]-> End",
+      "A -[]-> Repair",
+      "A -.[fails].-> Repair",
+      "B -[]-> End",
+      "B -[]-> Repair",
+      "B -.[fails].-> Repair",
+      "Repair -[]-> End",
+      "chained -[]-> C",
+      "C -[]-> End",
+      "C -.[fails].-> Other",
+      "Other -[]-> End",
+      "around -[]-> [Inner]",
+      "[Inner] -[]-> End",
+      "[Inner] -.[fails].-> Z",
+      "Z -[]-> End",
+      "Inner: Inner -[]-> X",
+      "Inner: X -[]-> Return",
+      "Inner: X -.[fails].-> Fails",
+      "wrapped -[]-> D",
+      "D -[]-> End",
+      "D -.[fails].-> Stops: D could not do it",
+      "passed -[]-> E",
+      "passed -[]-> F",
+      "E -[]-> End",
+      "F -[]-> End",
+    ].sort(),
+  );
+});
+
+test("a failure that leaves the graph after steps ran ends at Fails, from those steps", async () => {
+  const { arrows, code } = await check(`
+export async function tell(r: string) {
+  try { await agent("Work", r); } catch (error) { await step("Tell someone", async () => {}); throw error; }
+  await sh("bun test");
+}
+const tidy = graph("Tidy", async () => {
+  try { await agent("X", ""); } finally { await step("Clean", async () => {}); }
+});
+export async function tidied() { await tidy(); }`);
+  expect(code).toBe(0);
+  expect(arrows).toEqual(
+    [
+      "tell -[]-> Work",
+      "Work -[]-> bun test",
+      "Work -.[fails].-> Tell someone",
+      "Tell someone -[]-> Fails",
+      "bun test -[ok: true / false]-> End",
+      "tidied -[]-> [Tidy]",
+      "[Tidy] -[]-> End",
+      "Tidy: Tidy -[]-> X",
+      "Tidy: X -[]-> Clean",
+      "Tidy: X -.[fails].-> Clean",
+      "Tidy: Clean -[]-> Return",
+      "Tidy: Clean -[]-> Fails",
+    ].sort(),
+  );
+});
+
+test("a graph with many catches is checked in a few seconds", async () => {
+  const start = performance.now();
+  const { code } = await check(`
+export default async function many(r: string) {
+  for (let i = 0; i < 12; i++) {
+    try { await agent("Do " + i, r); await decide("Which " + i, "", ["x", "y", "z"]); }
+    catch { await agent("Fix " + i, r); }
+  }
+}`);
+  expect(code).toBe(0);
+  expect(performance.now() - start).toBeLessThan(5_000);
+}, 60_000);
 
 test("examples passed to step lead down each branch", async () => {
   const { arrows } = await check(`

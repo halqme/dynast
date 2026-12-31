@@ -10,6 +10,7 @@ export type Edge = {
   answer: string;
   to: FlowNode;
   nth: number;
+  failed?: boolean;
 };
 
 type Arrow = {
@@ -17,6 +18,7 @@ type Arrow = {
   from: FlowNode;
   to: FlowNode;
   nth: number;
+  failed?: boolean;
   answers: Set<string>;
 };
 
@@ -88,13 +90,14 @@ function framesOf(edges: Edge[]): string[] {
 
 function joinArrows(edges: Edge[]): Arrow[] {
   const arrows = new Map<string, Arrow>();
-  for (const { frame, from, to, nth, answer } of edges) {
-    const key = JSON.stringify([frame, from, to, nth]);
+  for (const { frame, from, to, nth, answer, failed } of edges) {
+    const key = JSON.stringify([frame, from, to, nth, failed]);
     const arrow = arrows.get(key) ?? {
       frame,
       from,
       to,
       nth,
+      failed,
       answers: new Set(),
     };
     arrows.set(key, arrow);
@@ -137,10 +140,14 @@ class Ids {
   }
 }
 
-function line({ answers, nth }: Arrow): string {
-  const label = [joinAnswers([...answers]), nth > 1 ? `(visit ${nth})` : ""]
+function line({ answers, nth, failed }: Arrow): string {
+  const label = [
+    failed ? "fails" : joinAnswers([...answers]),
+    nth > 1 ? `(visit ${nth})` : "",
+  ]
     .filter(Boolean)
     .join(" ");
+  if (failed) return `-. "${escape(label)}" .->`;
   return label ? `-- "${escape(label)}" -->` : "-->";
 }
 

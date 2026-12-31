@@ -141,8 +141,9 @@ Exit code: as for run, and 1 when you choose Stop or nobody can answer.`;
 const check = `dynast check [files...]    Print the chart as Mermaid source
 dynast view [files...]     Draw the chart as text
 
-Follows every path of every graph with example results. Steps do not run, so no agent starts,
-but code between steps does. Without files, finds dynast.config.ts as \`dynast run\` does.
+Follows every path of every graph with example results, and with failures that the graph catches.
+Steps do not run, so no agent starts, but code between steps does. Without files, finds
+dynast.config.ts as \`dynast run\` does.
 
 Output: the chart goes to stdout, and messages to stderr.
   error: …   The graph is broken
