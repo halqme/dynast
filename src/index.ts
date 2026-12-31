@@ -27,9 +27,12 @@ import {
 import {
   GraphMistake,
   makeGraph,
+  makeThread,
   noteStep,
+  requireSameStep,
   runStep,
   type StepKind,
+  type Thread,
 } from "./step.ts";
 import { question, showStepFailure } from "./terminal.ts";
 
@@ -127,8 +130,9 @@ function stepOf<T>(
   run: () => T | Promise<T>,
   cases: T[] | undefined,
   given: Record<string, unknown>,
+  thread?: Thread,
 ): Promise<T> {
-  return runStep(name, () => showStep(name, run), cases, kind, given);
+  return runStep(name, () => showStep(name, run), cases, kind, given, thread);
 }
 
 /**
@@ -151,28 +155,99 @@ export function agent(
 export async function agent(
   name: string,
   ask: string,
-  options: Launch | (AgentOptions & { fields?: Record<string, string> }) = {},
+  options: Launch | AgentOptions | AskOptions = {},
 ): Promise<string | Record<string, string>> {
-  const {
-    role,
-    launch,
-    mcp = {},
-    skills = [],
-    cwd,
-    fields,
-  }: AgentOptions & { fields?: Record<string, string> } = typeof options ===
-  "function"
-    ? { launch: options }
-    : options;
+  return askAgent(
+    name,
+    ask,
+    typeof options === "function" ? { launch: options } : options,
+  );
+}
+
+/** The options of one request in a conversation. The rest belong to the conversation. */
+type TurnOptions = { fields?: Record<string, string> };
+type AskOptions = AgentOptions & TurnOptions;
+
+export type Conversation = {
+  /**
+   * Asks the agent of this conversation, which remembers what was said in it before. One box in
+   * the chart, as a step of `agent` is. Await each one before the next.
+   */
+  agent<const F extends string>(
+    name: string,
+    ask: string,
+    options: { fields: Record<F, string> },
+  ): Promise<Record<F, string>>;
+  agent(name: string, ask: string): Promise<string>;
+};
+
+/**
+ * Opens a conversation for several steps with one agent, such as to look into a request and then do
+ * it, so that the agent need not read everything again. Takes the options of `agent`, without `fields`.
+ * Call it inside a graph. It needs an ACP agent, and starts none until the first request.
+ *
+ * Give a step that judges the work an agent of its own, as this one would judge itself.
+ */
+export function conversation(
+  options: Launch | AgentOptions = {},
+): Conversation {
+  const shared: AgentOptions =
+    typeof options === "function" ? { launch: options } : options;
+  if (shared.launch && !launchCommands.has(shared.launch))
+    throw new GraphMistake(
+      "A conversation needs a launch made with acp, as only such an agent can go on with one",
+    );
+  const thread = makeThread();
+  let asking: string | undefined;
+  const ask = async (name: string, ask: string, turn: TurnOptions = {}) => {
+    requireSameStep(thread);
+    if (asking !== undefined)
+      throw new GraphMistake(
+        `"${name}" began before "${asking}" ended, in the same conversation. Await each one before the next, or give each its own conversation`,
+      );
+    asking = name;
+    try {
+      return await askAgent(
+        name,
+        ask,
+        { ...shared, fields: turn.fields },
+        thread,
+      );
+    } finally {
+      asking = undefined;
+    }
+  };
+  return { agent: ask as Conversation["agent"] };
+}
+
+async function askAgent(
+  name: string,
+  ask: string,
+  options: AskOptions,
+  thread?: Thread,
+): Promise<string | Record<string, string>> {
+  const { role, launch, mcp = {}, skills = [], cwd, fields } = options;
   if (launch) {
     if (role !== undefined) requireRole(role);
   } else requireAcpRole(role);
-  const request = withSkills(ask, skills);
-  const given = { request, role, skills, mcp, cwd, fields };
+  const turns = thread?.turns ?? [];
+  // The agent has read the skills once it had the first request.
+  const request = turns.length > 0 ? ask : withSkills(ask, skills);
+  const given = {
+    request,
+    role,
+    skills,
+    mcp,
+    cwd,
+    fields,
+    // Another answer earlier in the conversation makes this another request.
+    ...(thread && { turns: [...turns] }),
+  };
   const chooseLaunch = () => {
     const chosen = launch
       ? { command: launchCommands.get(launch), from: "launch" as const }
       : chooseAcpAgent(role);
+    if (thread) noteStep("turn", { turn: turns.length + 1 });
     return useLaunch(role, launch, chosen, cwd);
   };
   if (fields) {
@@ -180,7 +255,7 @@ export async function agent(
     const example = Object.fromEntries(
       Object.keys(fields).map((field) => [field, ""]),
     );
-    return stepOf(
+    const answer = await stepOf(
       "agent",
       name,
       async () => {
@@ -188,9 +263,7 @@ export async function agent(
         const answer = await askForFields(fields, request, (request, server) =>
           launcher(request, { ...mcp, [ANSWER_SERVER]: server }),
         );
-        const text = Object.entries(answer)
-          .map(([field, value]) => `${field}: ${value}`)
-          .join("\n\n");
+        const text = fieldsAsText(answer);
         const output = stepOutput();
         output.prose(text);
         output.endProse();
@@ -199,9 +272,12 @@ export async function agent(
       },
       [example],
       given,
+      thread,
     );
+    thread?.turns.push({ request, answer: fieldsAsText(answer) });
+    return answer;
   }
-  return stepOf(
+  const answer = await stepOf(
     "agent",
     name,
     async () => {
@@ -212,7 +288,16 @@ export async function agent(
     },
     [""],
     given,
+    thread,
   );
+  thread?.turns.push({ request, answer });
+  return answer;
+}
+
+function fieldsAsText(answer: Record<string, string>): string {
+  return Object.entries(answer)
+    .map(([name, value]) => `${name}: ${value}`)
+    .join("\n\n");
 }
 
 function useLaunch(

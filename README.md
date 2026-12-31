@@ -258,6 +258,7 @@ until bun test; do dynast once "Fix the failing tests"; done
 | ---------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `step(name, run, cases?)`                      | Runs a function and returns its result. One box in the chart                            |
 | `agent(name, request, options?)`               | Asks an agent and returns its answer. Throws on failure                                 |
+| `conversation(options?)`                       | Gives several steps one agent that remembers, through its `agent(name, request)`        |
 | `decide(question, request, choices, options?)` | Has an agent choose one of `choices`, and returns it                                    |
 | `sh(command)`                                  | Runs a shell command and returns `{ ok, out }`. Does not throw                          |
 | `ask(question, answers, field?)`               | Asks a person and returns the chosen answer. `field` adds a row for writing another one |
@@ -298,6 +299,19 @@ const { title, details } = await agent("Write the commit message", request, {
   },
 });
 ```
+
+Each `agent` begins knowing nothing. When one agent should do several steps, such as look into a request and then do it, open a conversation, so that it need not read everything again. It takes the options of `agent`, and each step takes only `fields`:
+
+```ts
+const worker = conversation({ role: "strong" });
+await worker.agent(
+  "Look into it",
+  `Do not do this yet. See what it takes:\n${request}`,
+);
+await worker.agent("Do the work", "Now do it");
+```
+
+It needs an agent that speaks ACP. Await each step before the next. When the agent cannot go on with its session, a new one is told what was said before. Give a step that judges the work an `agent` of its own.
 
 When an agent should choose where the graph goes next, use `decide`. It returns one of the choices, and `dynast view` follows each of them. The agent also gives a short reason, which is shown and logged, but not returned:
 

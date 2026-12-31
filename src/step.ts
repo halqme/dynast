@@ -13,8 +13,20 @@ export {
 
 type Place = { run: KeptRun; key: string };
 
+/** The requests that go to one agent in one conversation, step after step. */
+export type Thread = {
+  /** What was asked and answered, for a new conversation when the agent lost this one. */
+  readonly turns: { request: string; answer: string }[];
+  /** The step that it was made in. A step that gives its kept result would leave out its turns. */
+  readonly within: number | undefined;
+  left?: () => Earlier | undefined;
+};
+
 type RunRecord = {
   id: number;
+  /** The closest step around, or this one. */
+  within?: number;
+  thread?: Thread;
   facts: Record<string, unknown>;
   name?: string;
   kind?: StepKind;
@@ -31,19 +43,24 @@ export async function runStep<T>(
   cases: readonly T[] = [],
   kind: StepKind = "step",
   given?: unknown,
+  thread?: Thread,
 ): Promise<T> {
   const rehearsal = currentRehearsal();
   if (rehearsal) return (await rehearsal.step(name, cases, kind)) as T;
   const place = placeIn(records.getStore()?.place, kind, name, given);
   const kept = await place?.run.kept(place.key, name);
+  if (kept && thread && place) thread.left = () => place.run.leftBy(place.key);
   if (kept && "error" in kept) throw kept.error;
   if (kept) return kept.result as T;
+  const id = ++lastRunId;
   const record: RunRecord = {
-    id: ++lastRunId,
+    id,
+    within: id,
     facts: {},
     name,
     kind,
     place,
+    thread,
   };
   const parent = records.getStore()?.id;
   place?.run.stepStarted(place.key, name, kind);
@@ -119,7 +136,12 @@ export async function runAndLogGraph<T>(
   const place = outer
     ? placeIn(outer.place, "graph", name, args)
     : { run: await KeptRun.start(name, args), key: "" };
-  const record: RunRecord = { id: ++lastRunId, facts: {}, place };
+  const record: RunRecord = {
+    id: ++lastRunId,
+    within: outer?.within,
+    facts: {},
+    place,
+  };
   const parent = outer?.id;
   logEvent({
     event: "graph start",
@@ -172,22 +194,47 @@ export function noteStep(event: string, facts: Record<string, unknown>): void {
   logEvent({ event, step: record.id, ...facts });
 }
 
+export function makeThread(): Thread {
+  const record = records.getStore();
+  if (!record && !currentRehearsal())
+    throw new GraphMistake(
+      "Call conversation inside a graph, so that each run has its own",
+    );
+  return { turns: [], within: record?.within };
+}
+
+export function requireSameStep(thread: Thread): void {
+  if (records.getStore()?.within !== thread.within)
+    throw new GraphMistake(
+      "Call conversation inside the step that uses it. Otherwise dynast resume could not tell what was said in it",
+    );
+}
+
 export type StepConversation = {
   name: string;
+  /** The conversation of this very step, which was cut off. */
   earlier: Earlier | undefined;
+  /** The conversation that the step before this one left, and what was said in it. */
+  left: Earlier | undefined;
+  turns: Thread["turns"];
   record(session: Conversation | null): void;
 };
 
 export function stepConversation(): StepConversation | undefined {
   const record = records.getStore();
-  const { place, name, kind } = record ?? {};
+  const { place, name, kind, thread } = record ?? {};
   if (!record || !place || name === undefined || record.talked) return;
   if (kind !== "agent" && kind !== "decide") return;
   record.talked = true;
   return {
     name,
     earlier: place.run.earlier(place.key),
-    record: (session) => place.run.conversationOpened(place.key, session),
+    left: thread?.left?.(),
+    turns: thread?.turns ?? [],
+    record: (session) => {
+      place.run.conversationOpened(place.key, session);
+      if (thread && session) thread.left = () => session;
+    },
   };
 }
 

@@ -65,6 +65,8 @@ export type Plan = {
    */
   failedAsBefore(name: string, again: boolean): void;
   earlier(step: string): Earlier | undefined;
+  /** The conversation that a step left for the next request in it, when the step is not run again. */
+  leftBy(step: string): Earlier | undefined;
 };
 
 let nextPlan: Plan | undefined;
@@ -197,6 +199,10 @@ export class KeptRun {
 
   earlier(step: string): Earlier | undefined {
     return this.plan?.earlier(step);
+  }
+
+  leftBy(step: string): Earlier | undefined {
+    return this.plan?.leftBy(step);
   }
 
   conversationOpened(step: string, session: Conversation | null): void {

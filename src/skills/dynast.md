@@ -64,6 +64,7 @@ The reviewer gets the original request, or it could not notice missing work. The
 ### Requests to agents
 
 - **An agent remembers nothing from earlier steps.** Each `agent` call is a new session. Put what it needs in the request: the original request, an earlier answer, or the path of a file to read.
+- **Handing work from agent to agent is paid for each time.** The next one reads the code again. When the same agent can go on, such as from looking into a request to doing it and mending it, use `const talk = conversation({ role })` and `talk.agent(name, request)`. Give an agent that judges the work a session of its own.
 - **An ignored answer hides a refusal.** An agent that answers "this is unclear, so I stopped" has not failed, and the graph moves on. Follow the step with a gate that sees the difference, such as a test, a check that files changed, or a question to the person.
 - **Long output crowds out the request.** Cut command output with `.slice(-20_000)`. The end usually holds the error.
 - **A reviewer that edits is no longer a reviewer.** Say "Do not change files", and fix in a separate step.

@@ -8,8 +8,15 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { agent, graph, sh, step } from "dynast";
-import { after, calledWith, type Shape, show, valueOf } from "./shape.ts";
+import { agent, conversation, graph, sh, step } from "dynast";
+import {
+  after,
+  calledWith,
+  type Shape,
+  show,
+  turnsOf,
+  valueOf,
+} from "./shape.ts";
 
 const { MARKS = "", RUN = "", DIE = "" } = process.env;
 
@@ -101,6 +108,19 @@ async function run(shape: Shape): Promise<string> {
         got(id);
       }
       return ids.join();
+    }
+    case "conversation": {
+      const talk = conversation();
+      const answers = [];
+      const before: string[] = [];
+      for (const id of turnsOf(shape.id)) {
+        answers.push(
+          await talk.agent(id, `You know {${before.join()}}. Work on <${id}>`),
+        );
+        got(id);
+        before.push(id);
+      }
+      return answers.join();
     }
     case "agent": {
       const answer = await agent(shape.id, `Work on <${shape.id}>`);

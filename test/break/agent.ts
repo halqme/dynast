@@ -1,5 +1,10 @@
 /** An ACP agent without a model, which keeps its sessions and can end Dynast in the middle of its work. */
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import {
   agent,
   methods,
@@ -34,7 +39,16 @@ agent({ name: "stand-in" })
   .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
     const { sessionId, prompt } = params;
     const text = prompt[0]?.type === "text" ? prompt[0].text : "";
-    const id = /<(\w+)>/.exec(text)?.[1] ?? "nameless";
+    const id =
+      text
+        .match(/<(n\w+)>/g)
+        ?.at(-1)
+        ?.slice(1, -1) ?? "nameless";
+    const session = `${MARKS}/${sessionId}`;
+    appendFileSync(session, text);
+    const known = readFileSync(session, "utf8");
+    const needs = /.*\{([\w,]+)\}/s.exec(text)?.[1]?.split(",") ?? [];
+    const forgot = needs.filter((each) => !known.includes(`<${each}>`));
     appendFileSync(
       `${MARKS}/marks`,
       `${RUN} start ${id} ${how} ${sessionId}\n`,
@@ -49,7 +63,10 @@ agent({ name: "stand-in" })
       sessionId,
       update: {
         sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: `done ${id}` },
+        content: {
+          type: "text",
+          text: forgot.length > 0 ? `forgot ${forgot.join()}` : `done ${id}`,
+        },
       },
     });
     return { stopReason: "end_turn" };

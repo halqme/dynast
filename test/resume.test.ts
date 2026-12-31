@@ -24,7 +24,7 @@ let env: Record<string, string | undefined> = {};
 
 /** The parts of every graph here. What they count and wait for is outside the project folder. */
 const parts = () => `
-import { agent, ask, decide, git, graph, sh, step } from "dynast";
+import { agent, ask, conversation, decide, git, graph, sh, step } from "dynast";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 const outside = ${JSON.stringify(root)};
 const ran = (what: string) => appendFileSync(outside + "/ran", what + "\\n");
@@ -967,3 +967,105 @@ test("an agent step that finished is not asked again, and its conversation stays
   expect(err).not.toContain("↻");
   expect(agent.done()).toEqual(["a1", "a2"]);
 });
+
+const threeTurns = (
+  second = "units b 2",
+  between = "",
+) => `export async function work() {
+  const talk = conversation();
+  await talk.agent("A", "units a 1");
+  ${between}
+  await talk.agent("B", "${second}");
+  return talk.agent("C", "told");
+}`;
+
+test("the steps of a conversation share one session, and each request is sent once", async () => {
+  const agent = keepSessions();
+  project(threeTurns());
+  const { err } = await dynast(["run", "work"]);
+  expect(agent.ids()).toHaveLength(1);
+  expect(sent(agent)).toEqual(["units a 1", "units b 2", "told"]);
+  expect(agent.done()).toEqual(["a1", "b1", "b2"]);
+  expect(err).not.toContain("↻");
+});
+
+test("a resume goes on with the conversation of the steps that finished", async () => {
+  const agent = keepSessions();
+  project(
+    threeTurns(
+      "units b 2",
+      `await step("cut", () => { if (first("cut")) die(); });`,
+    ),
+  );
+  await dynast(["run", "work"]);
+  const { err, code } = await dynast(["resume"]);
+  expect(code).toBe(0);
+  expect(sent(agent)).toEqual(["units a 1", "units b 2", "told"]);
+  expect(err).not.toContain("↻");
+});
+
+test("a step cut off in a conversation goes on in it", async () => {
+  const agent = keepSessions();
+  project(threeTurns("units b 3 2 die"));
+  await dynast(["run", "work"]);
+  const { err, code } = await dynast(["resume"], "Go on\n");
+  expect(code).toBe(0);
+  expect(err).toContain("↻ B · goes on with its conversation");
+  expect(agent.ids()).toHaveLength(1);
+  expect(agent.done()).toEqual(["a1", "b1", "b2", "b3"]);
+});
+
+test.each<[string, string, () => void]>([
+  ["Restore took away", "Restore", () => {}],
+  ["its agent is now", "Go on", () => (env.DYNAST_AGENT = `env ${stub}`)],
+  [
+    "its conversation went on with a request that has changed since",
+    "Go on",
+    () => project(threeTurns("units c 1")),
+  ],
+])(
+  "when %s, a new conversation is told what was said before",
+  async (why, answer, change) => {
+    const agent = keepSessions();
+    project(threeTurns("units b 3 2 die"));
+    await dynast(["run", "work"]);
+    const [old] = agent.ids();
+    change();
+    const { err, code } = await dynast(["resume"], `${answer}\n`);
+    expect(code).toBe(0);
+    expect(err).toContain(`↻ B · begins again: ${why}`);
+    expect(agent.done().filter((unit) => unit === "a1")).toEqual(["a1"]);
+    const [begun] = agent.ids().filter((id) => id !== old);
+    const [first, second] = told(begun!);
+    expect(first).toContain("units a 1");
+    expect(first).toContain(`a done in ${old}`);
+    expect(second).toBe("told");
+    expect(agent.ids()).toHaveLength(2);
+  },
+);
+
+test("a conversation is refused where its steps could not be told apart on resume", async () => {
+  keepSessions();
+  const failure = async (body: string) => {
+    project(`export async function work() { ${body} }`);
+    return (await dynast(["run", "work"])).err;
+  };
+  expect(
+    await failure(
+      `const talk = conversation(); await Promise.all([talk.agent("A", "units a 1"), talk.agent("B", "units b 1")]);`,
+    ),
+  ).toContain('"B" began before "A" ended');
+  expect(
+    await failure(
+      `const talk = conversation(); await step("in", () => talk.agent("A", "units a 1"));`,
+    ),
+  ).toContain("Call conversation inside the step that uses it");
+  expect(await failure(`conversation(async () => "");`)).toContain(
+    "made with acp",
+  );
+});
+
+const told = (id: string): string[] =>
+  JSON.parse(readFileSync(join(root, "sessions", `${id}.json`), "utf8")).told;
+const sent = (agent: ReturnType<typeof keepSessions>) =>
+  agent.ids().flatMap(told);

@@ -371,6 +371,7 @@ function readRun(
         epoch: step.epoch,
         start: step.start,
         dropped: true,
+        session: step.session,
       });
   }
   // A step cut off while others finished left its unfinished work in the record of the files after
@@ -534,6 +535,26 @@ class Resumption implements Plan {
         lost: "Restore took away its unfinished work, which its conversation tells of",
       };
     return old.session;
+  }
+
+  leftBy(step: string): Earlier | undefined {
+    const old = this.old.steps.get(step);
+    if (!old?.session) return undefined;
+    if (this.restored || old.workGone)
+      return {
+        lost: "Restore put the files back, and its conversation may tell of work that is gone",
+      };
+    const { sessionId } = old.session;
+    const wentElsewhere = [...this.old.steps.values()].some(
+      (other) =>
+        other.session?.sessionId === sessionId &&
+        (other.epoch - old.epoch || (other.start ?? 0) - (old.start ?? 0)) > 0,
+    );
+    return wentElsewhere
+      ? {
+          lost: "its conversation went on with a request that has changed since",
+        }
+      : old.session;
   }
 
   failedAsBefore(name: string, again: boolean): void {

@@ -17,26 +17,33 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 - The file runs on Bun, so `Bun.$`, `Bun.file`, and Node's modules are available.
 - A string that the graph returns is printed to stdout. Any other result is ignored. Progress and questions go to stderr.
 - An uncaught error stops the graph with exit code 1. A plain `Error` prints only its message, so write messages for the person. Others, such as a `TypeError`, print a stack.
-- A stopped graph cannot resume. The session log records what happened, and nothing reads it back. See [Session logs](#session-logs).
+- A run that was cut off, or that a failure stopped, can go on with `dynast resume`. See [Session logs](#session-logs) for what is recorded.
 
 ## Parts
 
-| Call                                           | Returns                                             | Throws                                           | Results in `dynast check`                       |
-| ---------------------------------------------- | --------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------- |
-| `step(name, run, cases?)`                      | What `run` returns                                  | What `run` throws                                | Each of `cases`, or `undefined` without them    |
-| `agent(name, request, options?)`               | The answer, as a string                             | When the agent fails or stops early              | `""`, or an empty string in each of `fields`    |
-| `decide(question, request, choices, options?)` | One of `choices`                                    | When the agent fails or stops early              | Each of `choices`                               |
-| `sh(command)`                                  | `{ ok, out }`                                       | Never for a failing command                      | `ok: true` and `ok: false`, with an empty `out` |
-| `ask(question, answers, field?)`               | The chosen answer, or the text written in the field | When stdin is closed                             | Each answer, and `field`                        |
-| `git.snapshot(options?)`                       | An ID for the working tree as it is                 | Outside a repository, or before its first commit | `""`                                            |
-| `git.changesSince(before, options?)`           | `{ from, to, files, head, cwd }`                    | As above, or when `before` is unknown            | Separate work, mixed work, and no files         |
-| `git.commit(changes, options)`                 | The new commit's ID                                 | See [Git](#git)                                  | `""`                                            |
-| `graph(name, run)`                             | A function that takes and returns what `run` does   | What `run` throws                                | One box, and its steps in a chart of their own  |
-| `ref(name, value)`                             | An object whose `.value` holds the value            | When `name` is empty                             | Not a step. It works as in a run                |
+| Call                                                       | Returns                                             | Throws                                           | Results in `dynast check`                       |
+| ---------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------- |
+| `step(name, run, cases?)`                                  | What `run` returns                                  | What `run` throws                                | Each of `cases`, or `undefined` without them    |
+| `agent(name, request, options?)`                           | The answer, as a string                             | When the agent fails or stops early              | `""`, or an empty string in each of `fields`    |
+| `conversation(options?).agent(name, request, { fields }?)` | As `agent`, from an agent that remembers            | As `agent`                                       | As `agent`                                      |
+| `decide(question, request, choices, options?)`             | One of `choices`                                    | When the agent fails or stops early              | Each of `choices`                               |
+| `sh(command)`                                              | `{ ok, out }`                                       | Never for a failing command                      | `ok: true` and `ok: false`, with an empty `out` |
+| `ask(question, answers, field?)`                           | The chosen answer, or the text written in the field | When stdin is closed                             | Each answer, and `field`                        |
+| `git.snapshot(options?)`                                   | An ID for the working tree as it is                 | Outside a repository, or before its first commit | `""`                                            |
+| `git.changesSince(before, options?)`                       | `{ from, to, files, head, cwd }`                    | As above, or when `before` is unknown            | Separate work, mixed work, and no files         |
+| `git.commit(changes, options)`                             | The new commit's ID                                 | See [Git](#git)                                  | `""`                                            |
+| `graph(name, run)`                                         | A function that takes and returns what `run` does   | What `run` throws                                | One box, and its steps in a chart of their own  |
+| `ref(name, value)`                                         | An object whose `.value` holds the value            | When `name` is empty                             | Not a step. It works as in a run                |
 
 **`step`** is one box in the chart, and steps with the same name share it. The checker clones the examples with `structuredClone`, so they must be plain data. Steps inside a `step` run normally but do not appear in the chart.
 
-**`agent`** starts a new session each time. There is no way to continue an earlier one. With `fields`, such as `{ fields: { title: "The subject line", details: "The body" } }`, the result is an object that holds a text for each field, instead of the answer as a string.
+**`agent`** starts a new session each time. To go on with one, use `conversation`. With `fields`, such as `{ fields: { title: "The subject line", details: "The body" } }`, the result is an object that holds a text for each field, instead of the answer as a string.
+
+**`conversation`** gives several steps one agent, which remembers what was said and read before: `const talk = conversation({ role: "strong" })`, then `await talk.agent(name, request)`, as often as needed. Each call is a step and a box of its own, and takes only `fields`. The other options of `agent` belong to the conversation, and its skills go with the first request.
+
+- Each step starts the agent again and goes on with its ACP session, by `session/resume` or `session/load`. When the agent offers neither or lost the session, one line says so, and a new session is told what was asked and answered before. So does `dynast resume`, which also begins a new session after `Restore`, and when a request that the session already held has changed.
+- Two requests at the same time are an error. So are a call outside a graph, a call in another `step` than the one that uses it, and a `launch` that `acp` did not make.
+- An earlier answer that changes makes every later request in the conversation a new step for `dynast resume`.
 
 **`decide`** has an agent choose one of `choices`, and returns it, typed as their union. It is a step whose name is the question. The agent answers through the same tool as `fields`, which turns down anything that is not exactly one of the choices, or that has no reason. The reason is shown, and logged in `step end`, but not returned. Nothing is added to the choices: when the agent may be unable to choose, offer a way out such as `"Ask a person"`. Its options are those of `agent` without `fields`, and `launch` may also be a decision model. An empty list, or a choice given twice, is an error in `dynast check`.
 

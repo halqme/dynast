@@ -48,7 +48,8 @@ const graphs: Record<string, Shape[]> = {
     step("c"),
   ],
   "graph called twice": [step("a"), { t: "calls", id: "b" }, step("c")],
-  agent: [step("a"), { t: "agent", id: "b" }, step("c")],
+  agent: [step("a"), { t: "agent", id: "n1" }, step("c")],
+  conversation: [step("a"), { t: "conversation", id: "n" }, step("c")],
 };
 
 type Line = { type: string; name?: string; ok?: boolean };

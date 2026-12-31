@@ -1,6 +1,13 @@
 import * as fc from "fast-check";
 import { Broken, Project, type Ran } from "./project.ts";
-import { after, FIRST_UNKEPT, ownIds, type Shape, VALUES } from "./shape.ts";
+import {
+  after,
+  FIRST_UNKEPT,
+  ownIds,
+  type Shape,
+  turnsOf,
+  VALUES,
+} from "./shape.ts";
 
 /** A place in the graph to end Dynast with SIGKILL. The number picks one of its names. */
 type Death = [number, string];
@@ -24,6 +31,10 @@ const plain = fc.oneof(
   { weight: 4, arbitrary: fc.record({ ...step, value: fc.nat(VALUES - 1) }) },
   { weight: 2, arbitrary: fc.constant(failing) },
   { weight: 2, arbitrary: fc.constant<Shape>({ t: "agent", id: "" }) },
+  {
+    weight: 2,
+    arbitrary: fc.constant<Shape>({ t: "conversation", id: "" }),
+  },
   { weight: 1, arbitrary: fc.constant<Shape>({ t: "caught", id: "" }) },
   { weight: 1, arbitrary: fc.constant<Shape>({ t: "wrapped", step: failing }) },
   { weight: 1, arbitrary: fc.constant<Shape>({ t: "background", id: "" }) },
@@ -84,6 +95,8 @@ class Trial {
   private readonly project: Project;
   private readonly ids: string[];
   private readonly agents: Set<string>;
+  /** Requests that go on with a conversation. */
+  private readonly turns: Set<string>;
   private readonly caught: Set<string>;
   /** Whether steps after an unkept result, or after another way, may run again. */
   private readonly keepsAll: boolean;
@@ -103,7 +116,13 @@ class Trial {
           part.t === t && "id" in part ? [part.id] : [],
         ),
       );
-    this.agents = idsOf("agent");
+    this.turns = new Set(
+      [...idsOf("conversation")].flatMap((id) => turnsOf(id).slice(1)),
+    );
+    this.agents = new Set([
+      ...idsOf("agent"),
+      ...[...idsOf("conversation")].flatMap(turnsOf),
+    ]);
     this.caught = idsOf("caught");
     this.keepsAll = !parts.some(
       (part) => part.t === "step" && part.value >= FIRST_UNKEPT,
@@ -239,6 +258,13 @@ class Trial {
       const told = marks.findLast(
         (each) => each.what === "start" && each.id === id,
       );
+      if (this.turns.has(id) && !told && mark.how !== "resumed") {
+        if (!restored(ran) && !line.some((each) => each.restored))
+          throw new Broken(
+            "an agent goes on with its conversation, but not after Restore",
+            `${id} did not follow in it`,
+          );
+      }
       if (!this.agents.has(id) || !told) continue;
       const tookAway =
         restored(ran) ||

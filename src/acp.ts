@@ -13,7 +13,7 @@ import type { McpServer } from "./index.ts";
 import { trackProcessTree } from "./process.ts";
 import { showConversation, type StepOutput, stepOutput } from "./progress.ts";
 import { watchSilence } from "./silence.ts";
-import { stepConversation } from "./step.ts";
+import { type StepConversation, stepConversation } from "./step.ts";
 import { question } from "./terminal.ts";
 
 export type SessionEvents = {
@@ -344,13 +344,17 @@ async function talk(
   };
   const step = stepConversation();
   const name = command.join(" ");
-  const earlier = step?.earlier;
+  const { earlier, left, turns = [] } = step ?? {};
+  // After a cut, the conversation that the last step left holds the start of this one too.
+  const before = earlier ?? left;
   let from: EarlierSession | undefined;
   let why: string | undefined;
-  if (earlier === undefined || "lost" in earlier) why = earlier?.lost;
-  else if (earlier.command !== name)
-    why = `its agent is now “${name}”, not “${earlier.command}”`;
-  else from = earlier;
+  if (before === undefined)
+    why = turns.length > 0 ? "its conversation was not recorded" : undefined;
+  else if ("lost" in before) why = before.lost;
+  else if (before.command !== name)
+    why = `its agent is now “${name}”, not “${before.command}”`;
+  else from = before;
   if (why !== undefined) step?.record(null);
   const opened = (session: EarlierSession) =>
     step?.record({ ...session, command: name });
@@ -363,15 +367,15 @@ async function talk(
     step?.record(null);
     session = await openSession(command, events, mcp, cwd, { opened });
   }
-  if (step && earlier !== undefined)
-    showConversation(
-      step.name,
-      session.wentOn ? undefined : (session.why ?? why),
-    );
+  const { wentOn } = session;
+  why = session.why ?? why;
+  if (step && (earlier !== undefined || why !== undefined))
+    showConversation(step.name, wentOn ? undefined : why);
+  let text = request;
+  if (wentOn && earlier !== undefined) text = goOnWith(request);
+  else if (!wentOn && turns.length > 0) text = tellAgain(turns, request);
   try {
-    const { stopReason, answer } = await session.prompt(
-      session.wentOn ? goOnWith(request) : request,
-    );
+    const { stopReason, answer } = await session.prompt(text);
     if (stopReason !== "end_turn")
       throw new Error(`${command.join(" ")} stopped early: ${stopReason}`);
     return answer;
@@ -386,6 +390,18 @@ function goOnWith(request: string): string {
     "Your work on the request below stopped before you finished it, and this conversation goes on with it now. Some of it may be done, and some half done: look at what is really there before you go on, and do nothing twice.",
     "Any answer you gave before was lost, also one given through a tool. When the work is done, give your whole answer again, as the request asks.",
     "The request:",
+    request,
+  ].join("\n\n");
+}
+
+function tellAgain(turns: StepConversation["turns"], request: string): string {
+  return [
+    "You take over a conversation from an agent whose session is gone. What was asked and answered so far is below. The files may hold its work, also half-done work on the last request: look at what is really there, and do nothing twice.",
+    ...turns.map(
+      ({ request, answer }) =>
+        `<asked>\n${request}\n</asked>\n<answered>\n${answer}\n</answered>`,
+    ),
+    "The request now:",
     request,
   ].join("\n\n");
 }

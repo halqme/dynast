@@ -8,7 +8,8 @@ export type Shape =
   | { t: "chain"; shapes: Shape[] }
   | { t: "background"; id: string }
   | { t: "calls"; id: string }
-  | { t: "agent"; id: string };
+  | { t: "agent"; id: string }
+  | { t: "conversation"; id: string };
 
 class Mine {
   x = 1;
@@ -56,11 +57,16 @@ export function ownIds(shape: Shape): string[] {
     return [];
   if (shape.t === "caught") return [shape.id, after(shape.id)];
   if (shape.t === "calls") return calledWith(shape.id, false);
+  if (shape.t === "conversation") return turnsOf(shape.id);
   return [shape.id];
 }
 
 export function after(id: string): string {
   return `${id}x`;
+}
+
+export function turnsOf(id: string): string[] {
+  return [`${id}p`, `${id}q`, `${id}r`];
 }
 
 /** The arguments of a graph that is called twice, in an order that can change between runs. */
@@ -84,6 +90,10 @@ export function expected(shape: Shape, turned: boolean): string {
       return "started";
     case "calls":
       return calledWith(shape.id, turned).join();
+    case "conversation":
+      return turnsOf(shape.id)
+        .map((id) => `done ${id}`)
+        .join();
     case "agent":
       return `done ${shape.id}`;
   }
