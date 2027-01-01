@@ -7,19 +7,20 @@ import {
   GRAPH_FILE,
   LOCAL_FILE,
   useAgents,
-} from "./agents.ts";
-import { ANSWER_COMMAND, serveAnswer } from "./answer.ts";
-import { check, type Graph, route } from "./check.ts";
-import { commandHelp, overview } from "./help.ts";
+} from "./agents/agents.ts";
+import { ANSWER_COMMAND, serveAnswer } from "./agents/answer.ts";
+import { check, type Graph, route } from "./graph/check.ts";
+import { commandHelp, overview } from "./cli/help.ts";
 import * as dynast from "./index.ts";
-import { logEvent, logFailure, openSession } from "./log.ts";
-import { killAllTrees } from "./process.ts";
-import { abandonSteps, setDetail } from "./progress.ts";
-import { resume } from "./resume.ts";
-import { endSilences, silentAfter } from "./silence.ts";
-import { runAndLogGraph, subgraphName } from "./step.ts";
-import { skillList, skills } from "./skills.ts";
-import { cancelWait, showOutcome } from "./terminal.ts";
+import { logEvent, logFailure, openSession } from "./runtime/log.ts";
+import { killAllTrees } from "./runtime/process.ts";
+import { abandonSteps, setDetail } from "./runtime/progress.ts";
+import { resume } from "./runtime/resume.ts";
+import { silentAfter } from "./runtime/silence.ts";
+import { endSilences } from "./runtime/silence-control.ts";
+import { runAndLogGraph, subgraphName } from "./graph/step.ts";
+import { skillList, skills } from "./cli/skills.ts";
+import { cancelWait, showOutcome } from "./terminal/terminal.ts";
 
 class UserFacingError extends Error {}
 
@@ -108,7 +109,7 @@ function canCompose(): boolean {
 
 async function composeForAgent() {
   chooseAgent();
-  const { compose } = await import("./composer.ts");
+  const { compose } = await import("./terminal/composer.ts");
   const composed = await compose([{ label: "an agent" }]);
   if (composed?.kind !== "send") return quit();
   return askAgent(composed.request);
@@ -180,9 +181,9 @@ async function writeAndRun(first: Next["mode"]): Promise<never> {
   if (!file && first === "write")
     console.error(`No ${GRAPH_FILE} found, so asking an agent once`);
   const [{ compose }, { chat }, { openSession }] = await Promise.all([
-    import("./composer.ts"),
-    import("./chat.ts"),
-    import("./acp.ts"),
+    import("./terminal/composer.ts"),
+    import("./terminal/chat.ts"),
+    import("./agents/acp.ts"),
   ]);
   let next: Next =
     first === "chat"
@@ -421,7 +422,7 @@ async function main([command, ...given]: string[]): Promise<number> {
   if (command === "check")
     return checkFiles(words, ({ framedChart }) => framedChart);
   if (command === "view") {
-    const { drawText } = await import("./view.ts");
+    const { drawText } = await import("./terminal/view.ts");
     const width = process.stdout.isTTY ? process.stdout.columns : undefined;
     return checkFiles(
       words,

@@ -8,9 +8,9 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { ANSWER_SERVER, localAnswer } from "./answer.ts";
 import type { ModelOptions, Tools } from "./launch.ts";
-import { streamAndCollect } from "./process.ts";
-import { stepOutput } from "./progress.ts";
-import { stepConversation } from "./step.ts";
+import { streamAndCollect } from "../runtime/process.ts";
+import { stepOutput } from "../runtime/progress.ts";
+import { stepConversation } from "../graph/step.ts";
 
 function resolveModel(name: string, baseUrl?: string) {
   if (!baseUrl) {

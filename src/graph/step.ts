@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { type Conversation, type Earlier, KeptRun } from "./keep.ts";
-import { logEvent } from "./log.ts";
+import { type Conversation, type Earlier, KeptRun } from "../runtime/keep.ts";
+import { logEvent } from "../runtime/log.ts";
 import { logChangedRefs, toLoggable } from "./ref.ts";
 import { currentRehearsal, GraphMistake, type StepKind } from "./rehearsal.ts";
 import { howItEnded, requireSignal } from "./stop.ts";

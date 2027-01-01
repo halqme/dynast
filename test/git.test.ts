@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check } from "../src/check.ts";
+import { check } from "../src/graph/check.ts";
 import { git, step } from "../src/index.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "dynast-git-test-")));

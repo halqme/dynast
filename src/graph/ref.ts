@@ -1,4 +1,4 @@
-import { logEvent } from "./log.ts";
+import { logEvent } from "../runtime/log.ts";
 import { currentRehearsal, GraphMistake } from "./rehearsal.ts";
 
 /** A value whose changes go to the session log. */

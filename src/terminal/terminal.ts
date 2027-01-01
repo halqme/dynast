@@ -1,8 +1,8 @@
 import { createInterface } from "node:readline";
-import { logEvent, logText } from "./log.ts";
-import { holdForPerson } from "./silence.ts";
+import { logEvent, logText } from "../runtime/log.ts";
+import { holdForPerson } from "../runtime/silence-control.ts";
 import { type BlockedOn, statusReport } from "./status.ts";
-import { currentStepId } from "./step.ts";
+import { currentStepId } from "../graph/step.ts";
 import { formatDuration, isStyled, oneLine, paint } from "./style.ts";
 
 let lines: AsyncIterator<string> | undefined;

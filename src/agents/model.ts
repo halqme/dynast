@@ -1,5 +1,5 @@
 import type { Launch, ModelOptions } from "./launch.ts";
-import { GraphMistake } from "./rehearsal.ts";
+import { GraphMistake } from "../graph/rehearsal.ts";
 
 const names = new WeakMap<Launch, string>();
 

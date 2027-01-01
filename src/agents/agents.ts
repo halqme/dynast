@@ -1,7 +1,7 @@
 import type { Launch } from "./launch.ts";
 import { modelName } from "./model.ts";
-import { type DecisionModel, isDecisionModel } from "./decision.ts";
-import { GraphMistake } from "./rehearsal.ts";
+import { type DecisionModel, isDecisionModel } from "../graph/decision.ts";
+import { GraphMistake } from "../graph/rehearsal.ts";
 
 export const GRAPH_FILE = "dynast.config.ts";
 export const LOCAL_FILE = "dynast.local.ts";

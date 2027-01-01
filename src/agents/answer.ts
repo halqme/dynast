@@ -42,7 +42,7 @@ export async function askForFields<F extends string>(
   const file = join(folder, "answer.json");
   const program = Bun.isStandaloneExecutable
     ? []
-    : [join(import.meta.dir, "main.ts")];
+    : [join(import.meta.dir, "../main.ts")];
   try {
     const server = {
       command: process.execPath,

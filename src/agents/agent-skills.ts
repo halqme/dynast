@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { GraphMistake } from "./rehearsal.ts";
+import { GraphMistake } from "../graph/rehearsal.ts";
 
 const FOLDERS = [".agents/skills", ".claude/skills", ".gemini/skills"];
 

@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-Dynast runs agent graphs written as TypeScript functions. Start with `src/index.ts` for the public API and `src/main.ts` for the CLI. Graph validation lives in `src/check.ts`, and `src/resume.ts` handles resuming runs. Keep the Markdown guides in `src/skills/` and examples in `README.md` in sync with user-facing changes.
+Dynast runs agent graphs written as TypeScript functions. Start with `src/index.ts` for the public API and `src/main.ts` for the CLI. Agent integrations live in `src/agents/`, graph validation and execution in `src/graph/`, shared runtime services in `src/runtime/`, command helpers in `src/cli/`, and terminal interfaces in `src/terminal/`. Keep the Markdown guides in `src/skills/` and examples in `README.md` in sync with user-facing changes.
 
 Tests live in `test/`. The separate harness in `test/break/` exercises interrupted runs. Builds write generated files to `dist/`.
 

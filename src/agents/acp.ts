@@ -10,11 +10,15 @@ import {
 } from "@agentclientprotocol/sdk";
 import { ANSWER_SERVER, isAnswerCall } from "./answer.ts";
 import type { McpServer } from "./launch.ts";
-import { Family, trackProcessTree } from "./process.ts";
-import { showConversation, type StepOutput, stepOutput } from "./progress.ts";
-import { watchSilence } from "./silence.ts";
-import { type StepConversation, stepConversation } from "./step.ts";
-import { question } from "./terminal.ts";
+import { Family, trackProcessTree } from "../runtime/process.ts";
+import {
+  showConversation,
+  type StepOutput,
+  stepOutput,
+} from "../runtime/progress.ts";
+import { watchSilence } from "../runtime/silence.ts";
+import { type StepConversation, stepConversation } from "../graph/step.ts";
+import { question } from "../terminal/terminal.ts";
 
 export type SessionEvents = {
   prose(text: string): void;

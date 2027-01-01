@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { route } from "../src/check.ts";
+import { route } from "../src/graph/check.ts";
 import { agent, ask, graph, sh } from "../src/index.ts";
 
 const bin = process.env.DYNAST_BIN;

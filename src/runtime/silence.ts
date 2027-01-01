@@ -1,15 +1,17 @@
 import { logEvent } from "./log.ts";
-import { currentStep } from "./step.ts";
-import { formatDuration, oneLine, paint } from "./style.ts";
-import { showProgress } from "./terminal.ts";
+import { currentStep } from "../graph/step.ts";
+import { formatDuration, oneLine, paint } from "../terminal/style.ts";
+import { showProgress } from "../terminal/terminal.ts";
+import {
+  addWatch,
+  isWaitingForPerson,
+  removeWatch,
+  type Watch,
+} from "./silence-control.ts";
 
 const DEFAULT_SECONDS = 300;
 
-type Watch = { alive(): void; stop(): void };
-
-const watching = new Set<Watch>();
 let limit: number | undefined;
-let waiting = 0;
 
 /** DYNAST_SILENT_AFTER in milliseconds, 0 when it is off. Throws when it is not a number of 0 or more. */
 export function silentAfter(): number {
@@ -58,33 +60,17 @@ export function watchSilence(): Watch {
       end();
       since = performance.now();
       clearTimeout(timer);
-      timer = waiting > 0 ? undefined : setTimeout(start, after).unref();
+      timer = isWaitingForPerson()
+        ? undefined
+        : setTimeout(start, after).unref();
     },
     stop() {
       end();
       clearTimeout(timer);
-      watching.delete(watch);
+      removeWatch(watch);
     },
   };
-  watching.add(watch);
+  addWatch(watch);
   watch.alive();
   return watch;
-}
-
-/** Holds every clock while a question waits for a person or stands in line. Returns the release. */
-export function holdForPerson(): () => void {
-  waiting++;
-  for (const watch of watching) watch.alive();
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    waiting--;
-    if (waiting === 0) for (const watch of watching) watch.alive();
-  };
-}
-
-/** Ends the silences that are open, because Dynast exits. */
-export function endSilences(): void {
-  for (const watch of watching) watch.stop();
 }

@@ -11,7 +11,7 @@
     "dynast": "src/main.ts"
   },
   "files": [
-    "dist/*.d.ts",
+    "dist/**/*.d.ts",
     "src"
   ],
   "type": "module",

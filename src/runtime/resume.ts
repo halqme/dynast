@@ -20,9 +20,9 @@ import {
   TIMEOUT,
 } from "./keep.ts";
 import { logEvent, logText, sessionFolder, sessionsFolder } from "./log.ts";
-import { oneLine, paint } from "./style.ts";
+import { oneLine, paint } from "../terminal/style.ts";
 import { type Started, stillRunning } from "./survivors.ts";
-import { question, showProgress } from "./terminal.ts";
+import { question, showProgress } from "../terminal/terminal.ts";
 import {
   describeChanges,
   type Files,

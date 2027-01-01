@@ -1,31 +1,31 @@
 /// <reference types="bun" preserve="true" />
-import { connect } from "./acp.ts";
+import { connect } from "./agents/acp.ts";
 import {
   type AgentSource,
   chooseAgent,
   chooseAgentOrModel,
   requireAgentRole,
   requireRole,
-} from "./agents.ts";
-import { withSkills } from "./agent-skills.ts";
-import { ANSWER_SERVER, askForFields } from "./answer.ts";
+} from "./agents/agents.ts";
+import { withSkills } from "./agents/agent-skills.ts";
+import { ANSWER_SERVER, askForFields } from "./agents/answer.ts";
 import {
   type DecisionModel,
   decideWith,
   type DecisionModelOptions,
   isDecisionModel,
   makeDecisionModel,
-} from "./decision.ts";
-import type { Launch, McpServer } from "./launch.ts";
-import { modelName } from "./model.ts";
-import { folderFor } from "./folder.ts";
-import { streamAndCollect } from "./process.ts";
+} from "./graph/decision.ts";
+import type { Launch, McpServer } from "./agents/launch.ts";
+import { modelName } from "./agents/model.ts";
+import { folderFor } from "./runtime/folder.ts";
+import { streamAndCollect } from "./runtime/process.ts";
 import {
   keepAnswer,
   keepFailureTail,
   showStep,
   stepOutput,
-} from "./progress.ts";
+} from "./runtime/progress.ts";
 import {
   GraphMistake,
   makeGraph,
@@ -36,26 +36,35 @@ import {
   type StepKind,
   type StepOptions,
   type Thread,
-} from "./step.ts";
+} from "./graph/step.ts";
 import {
   howItEnded,
   leaveWhenStopped,
   STOPPED_EXAMPLE,
   unlessStopped,
-} from "./stop.ts";
-import { question, showStepFailure, showStepStop } from "./terminal.ts";
+} from "./graph/stop.ts";
+import {
+  question,
+  showStepFailure,
+  showStepStop,
+} from "./terminal/terminal.ts";
 
-export type { Launch, McpServer, ModelOptions, Tools } from "./launch.ts";
-export { model } from "./model.ts";
-export { ref, type Ref } from "./ref.ts";
+export type {
+  Launch,
+  McpServer,
+  ModelOptions,
+  Tools,
+} from "./agents/launch.ts";
+export { model } from "./agents/model.ts";
+export { ref, type Ref } from "./graph/ref.ts";
 export {
   git,
   type GitChanges,
   type GitCommitOptions,
   type GitFile,
   type GitStepOptions,
-} from "./git.ts";
-export type { DecisionModel, DecisionModelOptions } from "./decision.ts";
+} from "./runtime/git.ts";
+export type { DecisionModel, DecisionModelOptions } from "./graph/decision.ts";
 
 const launchCommands = new WeakMap<Launch, string>();
 

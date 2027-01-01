@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { logEvent, sessionFolder } from "./log.ts";
-import { onProcessStart } from "./process.ts";
-import type { StepKind } from "./rehearsal.ts";
+import { onProcessStart } from "./process-events.ts";
+import type { StepKind } from "../graph/rehearsal.ts";
 import { descendantsSince, type Started } from "./survivors.ts";
 import { type Files, gitTop, snapshotFiles } from "./worktree.ts";
 

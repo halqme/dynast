@@ -7,7 +7,7 @@ import {
   recordWorkingTree,
   runGit,
   withIndex,
-} from "./git.ts";
+} from "./git-core.ts";
 
 export type Files = { tree: string; head: string | null } | null;
 

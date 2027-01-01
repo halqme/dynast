@@ -1,4 +1,5 @@
 import { stepOutput } from "./progress.ts";
+import { noteProcessStart } from "./process-events.ts";
 import { watchSilence } from "./silence.ts";
 import {
   processTable,
@@ -6,7 +7,7 @@ import {
   type Started,
   stillRunning,
 } from "./survivors.ts";
-import { showProgress } from "./terminal.ts";
+import { showProgress } from "../terminal/terminal.ts";
 
 /** How long a stopped process may take to end by itself, before it is killed. */
 const GRACE_MS = 2000;
@@ -16,11 +17,6 @@ const LOOK_MS = 1000;
 const running = new Set<number>();
 const families = new Set<Family>();
 let looking: ReturnType<typeof setInterval> | undefined;
-let noteStart: ((pid: number) => void) | undefined;
-
-export function onProcessStart(listener: (pid: number) => void): void {
-  noteStart = listener;
-}
 
 /**
  * A process that a signal may stop, and all that came of it. What was seen once stays known, as a
@@ -123,7 +119,7 @@ export async function streamAndCollect(
     detached: true,
   });
   running.add(child.pid);
-  noteStart?.(child.pid);
+  noteProcessStart(child.pid);
   const silence = watchSilence();
   const family = signal && new Family(child.pid);
   const stopped = Promise.withResolvers<void>();
@@ -184,7 +180,7 @@ export async function streamAndCollect(
 
 export function trackProcessTree(pid: number): () => void {
   running.add(pid);
-  noteStart?.(pid);
+  noteProcessStart(pid);
   return function killTree() {
     killTrees([pid]);
     running.delete(pid);

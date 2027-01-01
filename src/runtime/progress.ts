@@ -1,7 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { logEvent, logStep, LogLines, logText, takeLogPath } from "./log.ts";
-import { type Ended, howItEnded } from "./stop.ts";
-import { formatDuration, markdownWriter, oneLine, paint } from "./style.ts";
+import { type Ended, howItEnded } from "../graph/stop.ts";
+import {
+  formatDuration,
+  markdownWriter,
+  oneLine,
+  paint,
+} from "../terminal/style.ts";
 import {
   canMoveCursor,
   showLive,
@@ -13,7 +18,7 @@ import {
   showToolCall,
   reportWorking,
   stopLine,
-} from "./terminal.ts";
+} from "../terminal/terminal.ts";
 
 export type StepOutput = {
   command(text: string, look: "plain" | "dim"): void;

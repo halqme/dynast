@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { version } from "../package.json";
+import { version } from "../../package.json";
 
 const RealDate = Date;
 

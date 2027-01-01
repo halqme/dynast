@@ -10,7 +10,7 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import type { Session, SessionEvents } from "./acp.ts";
+import type { Session, SessionEvents } from "../agents/acp.ts";
 import {
   isSendKey,
   keyForMenu,
@@ -19,7 +19,7 @@ import {
   takeSwitch,
   writingBox,
 } from "./composer.ts";
-import { replaceChat, startChatLog } from "./log.ts";
+import { replaceChat, startChatLog } from "../runtime/log.ts";
 import { formatDuration, paint } from "./style.ts";
 import { showStatus } from "./terminal.ts";
 
