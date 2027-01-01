@@ -36,7 +36,15 @@ npm install -g dynast
 npm install -D dynast
 ```
 
-Each `agent` step talks to an agent through [ACP](https://agentclientprotocol.com), the Agent Client Protocol. Name the one that steps use in `DYNAST_AGENT`, as the command that starts it:
+To use the built-in runner, set the provider’s key (here `ANTHROPIC_API_KEY`) and add a role to your graph:
+
+```ts
+import { model } from "dynast";
+
+export const agents = { default: model("anthropic/claude-sonnet-4-6") };
+```
+
+You can also run an external agent through [ACP](https://agentclientprotocol.com), the Agent Client Protocol. Name the one that steps use in `DYNAST_AGENT`, as the command that starts it:
 
 ```sh
 export DYNAST_AGENT="agy acp"            # Antigravity
@@ -45,6 +53,8 @@ export DYNAST_AGENT="claude-agent-acp"   # Claude Code, after npm install -g @ag
 ```
 
 A project can name its agents instead, as described in [Agents and roles](#agents-and-roles). A step that finds none stops and lists the ACP agents that are installed.
+
+Use `model("local-model", { baseUrl: "http://127.0.0.1:1234/v1" })` for an OpenAI Chat Completions server that needs no key. Otherwise pass a `provider/model` ID from the [Pi catalog](https://github.com/earendil-works/pi/tree/main/packages/ai) and set the provider’s API key in the environment. The built-in runner gives the model no shell by default. Setting `shell: true` lets the model run arbitrary shell commands in the step’s working directory without asking for permission. The built-in runner supports `fields` and `decide` through a local answer tool. A `conversation()` replays earlier requests and answers. External MCP servers and `dynast chat` require ACP.
 
 ## Use
 
@@ -149,7 +159,7 @@ export const agents = {
 await agent("Do the work", request, { role: "strong" });
 ```
 
-Each value is the command that starts the agent over ACP. The project chooses the role names. `default` is for steps without a role, `dynast chat`, and `dynast once`.
+A role can name an ACP command or use `model(name, options)`. The project chooses the role names. `default` is for steps without a role, `dynast chat`, and `dynast once`.
 
 Someone who uses another agent replaces roles in `dynast.local.ts` beside it. Keep that file out of Git. Of `dynast.local.ts` only `agents` is read, so graphs belong in `dynast.config.ts`. It replaces only the roles it names, and a role that `dynast.config.ts` does not have is an error, so that a mistyped name shows:
 
@@ -265,6 +275,7 @@ until bun test; do dynast once "Fix the failing tests"; done
 | `git.snapshot(options?)`                       | Records the working tree before agents change it                                        |
 | `git.changesSince(before, options?)`           | Reads what changed since a snapshot, or since `"HEAD"`                                  |
 | `git.commit(changes, options)`                 | Commits those changes, and nothing a person had left unfinished                         |
+| `model(name, options?)`                        | Runs a model in-process with Pi                                                         |
 | `acp(command)`                                 | Makes a `launch` for an agent that speaks ACP, such as `acp("agy acp")`                 |
 | `decisionModel({ url, model, key? })`          | Makes a decision model for `decide`, from any server with a Jev-compatible API          |
 | `graph(name, run)`                             | Makes a part that a larger graph can hold. Exported, it also runs alone                 |
@@ -311,7 +322,7 @@ await worker.agent(
 await worker.agent("Do the work", "Now do it");
 ```
 
-It needs an agent that speaks ACP. Await each step before the next. When the agent cannot go on with its session, a new one is told what was said before. Give a step that judges the work an `agent` of its own.
+Await each step before the next. A built-in model receives the previous requests and final answers. An ACP agent continues its session when possible and receives the earlier conversation otherwise. Give a step that judges the work an `agent` of its own.
 
 When an agent should choose where the graph goes next, use `decide`. It returns one of the choices, and `dynast view` follows each of them. The agent also gives a short reason, which is shown and logged, but not returned:
 

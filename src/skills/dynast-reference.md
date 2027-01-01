@@ -41,9 +41,9 @@ The source of the parts, for this exact version, is at the end. It wins over thi
 
 **`conversation`** gives several steps one agent, which remembers what was said and read before: `const talk = conversation({ role: "strong" })`, then `await talk.agent(name, request)`, as often as needed. Each call is a step and a box of its own, and takes only `fields` and `signal`. The other options of `agent` belong to the conversation, and its skills go with the first request that reaches the agent.
 
-- Each step starts the agent again and goes on with its ACP session, by `session/resume` or `session/load`. When the agent offers neither or lost the session, one line says so, and a new session is told what was asked and answered before. So does `dynast resume`, which also begins a new session after `Restore`, and when a request that the session already held has changed.
-- After a request that its `signal` stopped, the next one goes on in the same session, after words that say what was stopped, that its answer is no longer wanted, and that its work may be half done. Each stop is told once in a session, so after several in a row, only those that the session has not heard of yet. A new session is told everything that was asked, answered, and stopped. A request stopped before it reached the agent is not part of the conversation, and is told nowhere.
-- Two requests at the same time are an error. So are a call outside a graph, a call in another `step` than the one that uses it, and a `launch` that `acp` did not make.
+- A built-in model receives earlier requests and final answers, without the intermediate tool calls. With ACP, each step starts the agent again and goes on with its session, by `session/resume` or `session/load`. When the agent offers neither or lost the session, one line says so, and a new session is told what was asked and answered before. So does `dynast resume`, which also begins a new session after `Restore`, and when a request that the session already held has changed.
+- With ACP, after a request that its `signal` stopped, the next one goes on in the same session, after words that say what was stopped, that its answer is no longer wanted, and that its work may be half done. Each stop is told once in a session, so after several in a row, only those that the session has not heard of yet. A new session is told everything that was asked, answered, and stopped. A request stopped before it reached the agent is not part of the conversation, and is told nowhere.
+- Two requests at the same time are an error. So are a call outside a graph, a call in another `step` than the one that uses it, and a `launch` made by neither `acp` nor `model`.
 - An earlier answer that changes makes every later request in the conversation a new step for `dynast resume`.
 
 **`decide`** has an agent choose one of `choices`, and returns it, typed as their union. It is a step whose name is the question. The agent answers through the same tool as `fields`, which turns down anything that is not exactly one of the choices, or that has no reason. The reason is shown, and logged in `step end`, but not returned. Nothing is added to the choices: when the agent may be unable to choose, offer a way out such as `"Ask a person"`. Its options are those of `agent` without `fields`, and `launch` may also be a decision model. An empty list, or a choice given twice, is an error in `dynast check`.
@@ -78,7 +78,7 @@ await agent("Make the design", request, {
 
 ### Agents and roles
 
-`agents` in `dynast.config.ts` maps a role to the command that starts its agent over ACP. The project chooses the names. `default` is the role of a step without `role`, and of `dynast chat` and `dynast once`.
+`agents` in `dynast.config.ts` maps a role to an ACP command or a launcher made with `model`. The project chooses the names. `default` is the role of a step without `role`, and of `dynast chat` and `dynast once`.
 
 ```ts
 export const agents = {
@@ -104,7 +104,7 @@ A step's agent comes from the first of these that has it:
 
 ### Decision models
 
-A decision model picks one of the choices without writing text. No graph needs one: `decide` works with any ACP agent. `decisionModel({ url, model, key })` makes one from any server that speaks a Jev-compatible API, whether a service, a gateway, or one of your own. Give it to `decide` as `launch`, or put it in `agents` as a role, which `dynast.local.ts` can then replace with an ACP agent, or the other way round.
+A decision model picks one of the choices without writing text. No graph needs one: `decide` works with a built-in model or an ACP agent. `decisionModel({ url, model, key })` makes one from any server that speaks a Jev-compatible API, whether a service, a gateway, or one of your own. Give it to `decide` as `launch`, or put it in `agents` as a role, which `dynast.local.ts` can then replace with an ACP agent, or the other way round.
 
 ```ts
 export const agents = {
@@ -128,6 +128,8 @@ const next = await decide("Where next?", findings, ["Fix", "Finish"], {
 - It does not use `mcp`, `skills`, or `cwd`. Only `decide` can use a role whose agent is a decision model, and any other step that names it is an error in `dynast check`.
 
 ### Launchers
+
+Use `model("local-model", { baseUrl: "http://127.0.0.1:1234/v1" })` for an OpenAI Chat Completions server that needs no key. Otherwise pass a `provider/model` ID from the [Pi catalog](https://github.com/earendil-works/pi/tree/main/packages/ai) and set the provider’s API key in the environment. The built-in runner gives the model no shell by default. Setting `shell: true` lets the model run arbitrary shell commands in the step’s working directory without asking for permission. The built-in runner supports `fields` and `decide` through a local answer tool. A `conversation()` replays earlier requests and answers. External MCP servers and `dynast chat` require ACP.
 
 A launcher is a function that takes the request, and the step's MCP servers and folder as `{ mcp, cwd }`, and returns a promise of the answer. `cwd` is always an absolute path. A step with one ignores every setting outside the graph, so give one only when the step must use that agent.
 
@@ -162,7 +164,7 @@ A launcher is a function that takes the request, and the step's MCP servers and 
 
 ### Fields
 
-**`fields`** maps the name of each field to what the agent should write there. Dynast gives the agent an MCP server named `dynast` with one tool, `submit_answer`, and the call's input becomes the result. Quotes, code blocks, and backticks arrive as written.
+**`fields`** maps the name of each field to what the agent should write there. Dynast gives a built-in model the `submit_answer` tool directly. For ACP, Dynast provides it through an MCP server named `dynast`, and the call's input becomes the result. Quotes, code blocks, and backticks arrive as written.
 
 - Every field is a string without spaces at its ends, and can be empty. The server turns down a call that misses one, and the agent can call again. The last call counts.
 - An agent that ends without the call stops the step with an error. A launcher you write must therefore pass on the MCP servers.

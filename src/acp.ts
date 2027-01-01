@@ -9,7 +9,7 @@ import {
   type StopReason,
 } from "@agentclientprotocol/sdk";
 import { ANSWER_SERVER, isAnswerCall } from "./answer.ts";
-import type { McpServer } from "./index.ts";
+import type { McpServer } from "./launch.ts";
 import { Family, trackProcessTree } from "./process.ts";
 import { showConversation, type StepOutput, stepOutput } from "./progress.ts";
 import { watchSilence } from "./silence.ts";

@@ -486,3 +486,205 @@ test("a cwd that is not a folder stops the step before the agent starts", async 
   expect(code).toBe(1);
   expect(err).toContain("There is no folder nowhere for the agent to work in");
 });
+
+test.each([false, true])(
+  "a model role runs a local model without ACP (shell enabled: %s)",
+  async (shell) => {
+    mkdirSync(join(dir, "work"));
+    const requests: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        requests.push(await req.text());
+        const chunk = (delta: object, finish: string | null) =>
+          "data: " +
+          JSON.stringify({
+            id: "completion",
+            object: "chat.completion.chunk",
+            created: 1,
+            model: "local",
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          }) +
+          "\n\n";
+        if (shell && requests.length === 1) {
+          return new Response(
+            chunk(
+              {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_1",
+                    type: "function",
+                    function: {
+                      name: "shell",
+                      arguments: JSON.stringify({
+                        command: "printf done > marker",
+                      }),
+                    },
+                  },
+                ],
+              },
+              null,
+            ) +
+              chunk({}, "tool_calls") +
+              "data: [DONE]\n\n",
+            { headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        return new Response(
+          chunk({ role: "assistant", content: "Local answer" }, null) +
+            chunk({}, "stop") +
+            "data: [DONE]\n\n",
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      },
+    });
+    try {
+      await Bun.write(
+        join(dir, "dynast.config.ts"),
+        `
+import { agent, model } from "dynast";
+export const agents = { default: model("local", { shell: ${shell}, baseUrl: "http://127.0.0.1:${server.port}/v1" }) };
+export default async () => console.log(await agent("Ask", "Hello from Dynast", { cwd: "work" }));`,
+      );
+      const check = await dynast(["check"], "");
+      expect(check.code).toBe(0);
+      expect(requests).toHaveLength(0);
+      const run = await dynast(["run", "test"], "");
+      expect(run.err).not.toContain("Error");
+      expect(run.code).toBe(0);
+      expect(run.out).toContain("Local answer");
+      expect(requests[0]).toContain("Hello from Dynast");
+      if (shell) {
+        expect(readFileSync(join(dir, "work/marker"), "utf8")).toBe("done");
+        expect(requests).toHaveLength(2);
+      } else expect(requests[0]).not.toContain('"name":"shell"');
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
+test("an explicit model launch refuses unsupported MCP servers before contacting a model", async () => {
+  await Bun.write(
+    join(dir, "dynast.config.ts"),
+    `
+import { agent, model } from "dynast";
+export default () => agent("Ask", "Hello", {
+  launch: model("anthropic/claude-sonnet-4-6"), mcp: { search: {command:"unused"} }
+});`,
+  );
+  const run = await dynast(["run", "test"], "");
+  expect(run.code).not.toBe(0);
+  expect(run.err).toContain("model cannot use MCP servers yet (search)");
+});
+
+test("model replays conversation answers and validates fields and decisions locally", async () => {
+  const requests: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      requests.push(await req.text());
+      const turn = requests.length;
+      const args =
+        turn === 2
+          ? { name: "  Iris  " }
+          : { choice: "Yes", reason: "Matches" };
+      const delta =
+        turn === 1
+          ? { role: "assistant", content: "Earlier reply" }
+          : {
+              role: "assistant",
+              tool_calls: [
+                {
+                  id: "call_" + turn,
+                  index: 0,
+                  type: "function",
+                  function: {
+                    name: "submit_answer",
+                    arguments: JSON.stringify(args),
+                  },
+                },
+              ],
+            };
+      const data = JSON.stringify({
+        id: "msg",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "local",
+        choices: [
+          {
+            index: 0,
+            delta,
+            finish_reason: turn === 1 ? "stop" : "tool_calls",
+          },
+        ],
+      });
+      return new Response("data: " + data + "\n\ndata: [DONE]\n\n", {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    },
+  });
+  try {
+    await Bun.write(
+      join(dir, "dynast.config.ts"),
+      `
+import {model,conversation,decide} from "dynast";
+const launch=model("local",{baseUrl:"http://127.0.0.1:${server.port}/v1"});
+export default async function run(){
+  const talk=conversation(launch);
+  await talk.agent("Start","First question");
+  const answer=await talk.agent("Name","Which name?",{fields:{name:"The name"}});
+  const choice=await decide("Accept?","Check",["Yes","No"],launch);
+  console.log("Result="+answer.name+"/"+choice);
+}`,
+    );
+    const run = await dynast(["run", "test"], "");
+    expect(run.code, run.err).toBe(0);
+    expect(run.out).toContain("Result=Iris/Yes");
+    expect(requests).toHaveLength(3);
+    expect(requests[1]).toContain("First question");
+    expect(requests[1]).toContain("Earlier reply");
+    expect(requests[2]).not.toContain("Earlier reply");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("a built-in model stops an in-flight request when the step is aborted", async () => {
+  let calls = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch() {
+      calls++;
+      await Bun.write(join(dir, "started"), "ready");
+      return new Promise<Response>(() => {});
+    },
+  });
+  try {
+    await Bun.write(
+      join(dir, "dynast.config.ts"),
+      `
+import {agent,model} from "dynast";
+export default async function run(){
+  const control=new AbortController();
+  const timer=setInterval(async()=>{
+    if(await Bun.file("started").exists()) control.abort(new Error("Stopped by graph"));
+  },20);
+  try {
+    await agent("Ask","Wait",{launch:model("local",{baseUrl:"http://127.0.0.1:${server.port}/v1"}),signal:control.signal});
+  }finally{clearInterval(timer)}
+}`,
+    );
+    const run = await dynast(["run", "test"], "");
+    expect(run.code).not.toBe(0);
+    expect(run.err).toContain("Stopped by graph");
+    expect(calls).toBe(1);
+  } finally {
+    server.stop(true);
+  }
+});

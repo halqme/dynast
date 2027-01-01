@@ -15,6 +15,9 @@
     "src"
   ],
   "type": "module",
+  "workspaces": [
+    "test/break"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -22,7 +25,7 @@
     }
   },
   "scripts": {
-    "break": "bun test/break/main.ts",
+    "break": "bun run --filter @dynast/break break",
     "build": "bun run build:types && bun run build:bin",
     "build:bin": "bun compile --aot-allow-code-from-disk --outfile=dist/dynast src/main.ts",
     "build:types": "bun build --dts --target=bun --packages=external --outdir=dist src/index.ts",
@@ -36,11 +39,10 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.16.1",
     "@earendil-works/pi-tui": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-agent-core": "1.12.0",
     "@mermaid-js/diagram-flowchart": "13.0.0",
     "@mermaid-js/mermaid-base": "13.0.0",
     "@types/bun": "^1.5.0"
-  },
-  "devDependencies": {
-    "fast-check": "^5.0.1"
   }
 }

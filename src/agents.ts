@@ -1,3 +1,5 @@
+import type { Launch } from "./launch.ts";
+import { modelName } from "./model.ts";
 import { type DecisionModel, isDecisionModel } from "./decision.ts";
 import { GraphMistake } from "./rehearsal.ts";
 
@@ -12,7 +14,8 @@ const KNOWN: readonly [program: string, command: string][] = [
   ["pi-acp", "pi-acp"],
 ];
 
-export type Agents = Readonly<Record<string, string | DecisionModel>>;
+type RoleAgent = string | DecisionModel | Launch;
+export type Agents = Readonly<Record<string, RoleAgent>>;
 
 export type AgentSource =
   "launch" | typeof LOCAL_FILE | "DYNAST_AGENT" | typeof GRAPH_FILE;
@@ -20,7 +23,9 @@ export type AgentSource =
 export type ChosenAgent = { command: string; from: AgentSource };
 
 export type ChosenDecider =
-  ChosenAgent | { model: DecisionModel; from: AgentSource };
+  | ChosenAgent
+  | { launch: Launch; from: AgentSource }
+  | { model: DecisionModel; from: AgentSource };
 
 let shared: Agents = {};
 let local: Agents = {};
@@ -45,15 +50,18 @@ function readAgents(value: unknown, file: string): Agents {
     throw new Error(
       `agents in ${file} maps each role to the command that starts its agent, such as { default: "agy acp" }`,
     );
-  const agents: Record<string, string | DecisionModel> = {};
+  const agents: Record<string, RoleAgent> = {};
   for (const [role, command] of Object.entries(value)) {
-    if (isDecisionModel(command)) {
-      agents[role] = command;
+    if (
+      isDecisionModel(command) ||
+      (typeof command === "function" && modelName(command) !== undefined)
+    ) {
+      agents[role] = command as DecisionModel | Launch;
       continue;
     }
     if (typeof command !== "string" || !command.trim())
       throw new Error(
-        `agents.${role} in ${file} is not a command. Write the command that starts the agent over ACP, such as "agy acp", or a decision model made with decisionModel`,
+        `agents.${role} in ${file} is not a command. Write the command that starts the agent over ACP, such as "agy acp", model("provider/id"), or a decision model made with decisionModel`,
       );
     agents[role] = command.trim();
   }
@@ -79,6 +87,13 @@ export function requireRole(role: string): void {
 }
 
 export function chooseAcpAgent(role = "default"): ChosenAgent {
+  const chosen = chooseAgent(role);
+  if ("launch" in chosen)
+    throw new Error("dynast chat needs an ACP command for the default role");
+  return chosen;
+}
+
+export function chooseAgent(role = "default") {
   const chosen = chooseAgentOrModel(role);
   if ("model" in chosen) throw new Error(onlyForDecide(role, chosen.from));
   return chosen;
@@ -91,18 +106,20 @@ export function chooseAgentOrModel(role = "default"): ChosenDecider {
     if (chosen.from === "DYNAST_AGENT") refuseOldPrefix(chosen.value);
     return { command: chosen.value, from: chosen.from };
   }
+  if (typeof chosen.value === "function")
+    return { launch: chosen.value, from: chosen.from };
   return { model: chosen.value, from: chosen.from };
 }
 
-export function requireAcpRole(role = "default"): void {
+export function requireAgentRole(role = "default"): void {
   const chosen = findAgent(role);
-  if (chosen && typeof chosen.value !== "string")
+  if (chosen && isDecisionModel(chosen.value))
     throw new GraphMistake(onlyForDecide(role, chosen.from));
 }
 
 function findAgent(
   role: string,
-): { value: string | DecisionModel; from: AgentSource } | undefined {
+): { value: RoleAgent; from: AgentSource } | undefined {
   requireRole(role);
   const own = local[role];
   if (own) return { value: own, from: LOCAL_FILE };

@@ -2,9 +2,9 @@
 import { connect } from "./acp.ts";
 import {
   type AgentSource,
-  chooseAcpAgent,
+  chooseAgent,
   chooseAgentOrModel,
-  requireAcpRole,
+  requireAgentRole,
   requireRole,
 } from "./agents.ts";
 import { withSkills } from "./agent-skills.ts";
@@ -16,6 +16,8 @@ import {
   isDecisionModel,
   makeDecisionModel,
 } from "./decision.ts";
+import type { Launch, McpServer } from "./launch.ts";
+import { modelName } from "./model.ts";
 import { folderFor } from "./folder.ts";
 import { streamAndCollect } from "./process.ts";
 import {
@@ -43,33 +45,8 @@ import {
 } from "./stop.ts";
 import { question, showStepFailure, showStepStop } from "./terminal.ts";
 
-/**
- * An MCP server for an agent. One with `url` is reached over HTTP. One with `command` is started
- * by the agent, and speaks over its stdin and stdout.
- */
-export type McpServer =
-  | { url: string; headers?: Record<string, string> }
-  | { command: string; args?: string[]; env?: Record<string, string> };
-
-/**
- * What a step gives its agent besides the request: its MCP servers, and the absolute path of the
- * folder it works in.
- */
-export type Tools = {
-  mcp: Record<string, McpServer>;
-  cwd: string;
-  /** The signal of the step, when it has one. */
-  signal?: AbortSignal;
-};
-
-/**
- * Starts an agent. Takes a request and returns the answer. Throws on failure.
- * `tools` holds the MCP servers that the step names, and the folder to work in. A Launch you
- * write may ignore them. When `tools.signal` is aborted, the step ends at once, and what a Launch
- * of your own has started goes on unless it stops that itself.
- */
-export type Launch = (ask: string, tools?: Tools) => Promise<string>;
-
+export type { Launch, McpServer, ModelOptions, Tools } from "./launch.ts";
+export { model } from "./model.ts";
 export { ref, type Ref } from "./ref.ts";
 export {
   git,
@@ -213,7 +190,7 @@ export type Conversation = {
  * Opens a conversation for several steps with one agent, such as to look into a request and then do
  * it, so that the agent need not read everything again. Takes the options of `agent`, without `fields`
  * and `signal`, which each request takes.
- * Call it inside a graph. It needs an ACP agent, and starts none until the first request.
+ * Call it inside a graph. An ACP agent resumes its session. A built-in model receives earlier requests and answers.
  *
  * Give a step that judges the work an agent of its own, as this one would judge itself.
  */
@@ -226,9 +203,13 @@ export function conversation(
     throw new GraphMistake(
       "conversation takes no signal. Give it to each request in it, such as talk.agent(name, request, { signal })",
     );
-  if (shared.launch && !launchCommands.has(shared.launch))
+  if (
+    shared.launch &&
+    !launchCommands.has(shared.launch) &&
+    !modelName(shared.launch)
+  )
     throw new GraphMistake(
-      "A conversation needs a launch made with acp, as only such an agent can go on with one",
+      "A conversation needs a launch made with acp or model",
     );
   const thread = makeThread();
   let asking: string | undefined;
@@ -262,7 +243,7 @@ async function askAgent(
   const { role, launch, mcp = {}, skills = [], cwd, fields, signal } = options;
   if (launch) {
     if (role !== undefined) requireRole(role);
-  } else requireAcpRole(role);
+  } else requireAgentRole(role);
   const turns = thread?.turns ?? [];
   // The agent has read the skills once it had the first request.
   const request = turns.length > 0 ? ask : withSkills(ask, skills);
@@ -299,7 +280,7 @@ async function askAgent(
   const chooseLaunch = () => {
     const chosen = launch
       ? { command: launchCommands.get(launch), from: "launch" as const }
-      : chooseAcpAgent(role);
+      : chooseAgent(role);
     if (thread) noteStep("turn", { turn: turns.length + 1 });
     return useLaunch(role, launch, chosen, cwd, signal);
   };
@@ -356,27 +337,29 @@ function fieldsAsText(answer: Record<string, string>): string {
 function useLaunch(
   role: string | undefined,
   launch: Launch | undefined,
-  chosen: { command?: string; from: AgentSource },
+  chosen: { command?: string; launch?: Launch; from: AgentSource },
   cwd: string | undefined,
   signal: AbortSignal | undefined,
 ): (request: string, mcp: Record<string, McpServer>) => Promise<string> {
   const folder = folderFor(cwd, "the agent");
+  const model = modelName(launch ?? chosen.launch);
   noteStep("agent", {
     role: role ?? (launch ? null : "default"),
     agent: chosen.command ?? null,
+    ...(model && { model }),
     from: chosen.from,
     cwd: folder,
   });
-  const start = launch ?? acp(chosen.command as string);
-  // One made with acp ends only when its processes have.
-  const isAcp = launchCommands.has(start);
+  const start = launch ?? chosen.launch ?? acp(chosen.command as string);
+  // Built-in launchers wait for their child processes to stop.
+  const managed = launchCommands.has(start) || model !== undefined;
   return (request, mcp) => {
     const answer = start(request, {
       mcp,
       cwd: folder,
       ...(signal && { signal }),
     });
-    return isAcp ? answer : leaveWhenStopped(signal, answer);
+    return managed ? answer : leaveWhenStopped(signal, answer);
   };
 }
 

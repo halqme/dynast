@@ -67,7 +67,7 @@ When output is shortened, the first step prints the path of output.log. Dynast d
 Exit code: 0 when the graph ends, 1 when it throws. From the box, 0 when you leave it.
 Questions: a person answers them. Without a terminal, each one reads a line from stdin that holds
 an answer or its number, and a closed stdin stops the graph.
-Agents: each is the command that starts it over ACP, such as "agy acp". \`export const agents\` in
+Use model("provider/id") or an ACP command such as "agy acp". \`export const agents\` in
 dynast.config.ts names them by role, such as { default: "agy acp", strong: "…" }, and a step picks
 one with \`role\`. dynast.local.ts beside it, kept out of Git, can replace roles with its own
 \`agents\`, and only that is read from it. A step's agent comes from the first that has it:

@@ -1,7 +1,13 @@
 #!/usr/bin/env bun
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { chooseAcpAgent, GRAPH_FILE, LOCAL_FILE, useAgents } from "./agents.ts";
+import {
+  chooseAgent,
+  chooseAcpAgent,
+  GRAPH_FILE,
+  LOCAL_FILE,
+  useAgents,
+} from "./agents.ts";
 import { ANSWER_COMMAND, serveAnswer } from "./answer.ts";
 import { check, type Graph, route } from "./check.ts";
 import { commandHelp, overview } from "./help.ts";
@@ -101,7 +107,7 @@ function canCompose(): boolean {
 }
 
 async function composeForAgent() {
-  chooseAcpAgent();
+  chooseAgent();
   const { compose } = await import("./composer.ts");
   const composed = await compose([{ label: "an agent" }]);
   if (composed?.kind !== "send") return quit();
