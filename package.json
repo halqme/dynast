@@ -28,7 +28,7 @@
     "build:types": "bun build --dts --target=bun --packages=external --outdir=dist src/index.ts",
     "check": "bun lint && bun fmt --check . && bun check && bun test",
     "format": "bun fmt --write .",
-    "lint": "bun lint --max-warnings=0",
+    "lint": "bun lint --max-warnings=0 && bunx oxdg src --fail-on-circular --circular",
     "prepack": "bun run build:types",
     "test": "bun test",
     "dev": "bun run src/main.ts"
